@@ -63,12 +63,12 @@
   <!-- ===== boxes ===== -->
   <!-- G29 -->
   <rect class="box" x="40"  y="228" width="118" height="64" rx="12"/>
-  <text class="btitle" x="99" y="254" text-anchor="middle">G29</text>
-  <text class="bsub"   x="99" y="272" text-anchor="middle">wheel · pedals · HB</text>
+  <text class="btitle" x="99" y="254" text-anchor="middle">Wheel</text>
+  <text class="bsub"   x="99" y="272" text-anchor="middle">pedals · paddles</text>
 
-  <!-- g29_reader -->
+  <!-- wheel_reader -->
   <rect class="box" x="228" y="200" width="164" height="66" rx="12"/>
-  <text class="btitle" x="310" y="227" text-anchor="middle">g29_reader.py</text>
+  <text class="btitle" x="310" y="227" text-anchor="middle">wheel_reader.py</text>
   <text class="bsub"   x="310" y="245" text-anchor="middle">control + telemetry</text>
 
   <!-- stream_server -->

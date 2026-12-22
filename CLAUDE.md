@@ -1,6 +1,6 @@
 # Notes for AI assistants working on this repo
 
-FPV RC car: G29 wheel → laptop (Python) → ESP32 in the car over UDP; phone camera →
+FPV RC car: racing wheel (Fanatec ClubSport V2.5, paddles) → laptop (Python) → ESP32 in the car over UDP; phone camera →
 laptop browser over WebRTC. Start with README.md; details in docs/ and firmware/README.md.
 
 ## Hard constraints
@@ -20,6 +20,12 @@ laptop browser over WebRTC. Start with README.md; details in docs/ and firmware/
 - No hard-coded IPs. The car is discovered (rccar/discovery.py); the phone URL is
   chosen per network (rccar/netinfo.py).
 
+- The owner is not a coder and uses this without help. Everything must work from the desktop
+  icon; problems must be explained on screen in plain words, never only in a terminal.
+- Safety rules in `rccar/controls.py` and `wheel_reader.py` (neutral on trouble, untouched
+  pedals = released, gas hold after a lost link) are tested. Keep them.
+- New setting = one line in `rccar/settings.py` plus the code that uses it.
+
 ## Environment (the owner's laptop)
 
 - Windows 11, Python 3.14, `pygame-ce` (not `pygame`), aiohttp, cryptography, segno.
@@ -29,11 +35,7 @@ laptop browser over WebRTC. Start with README.md; details in docs/ and firmware/
 
 ## Testing without hardware
 
-- `python tools/sim_car.py` pretends to be the car (same protocol, answers
-  broadcast discovery). Then `python launch.py --no-browser`. Delete
-  `.rccar/car.json` afterwards: it will have cached the laptop's own IP.
-- Browser automation tools can't click through the self-signed/private-CA
-  certificate interstitial. For a screenshot of the cockpit use headless Edge:
-  `msedge --headless=new --ignore-certificate-errors --window-size=1280,720
-  --virtual-time-budget=4000 --screenshot=out.png https://localhost:8443/`
-- Real WebRTC needs the phone; the launcher console logs every signaling step.
+- `python -m unittest tests.test_controls` (instant): mapping, gearbox, setup wizard, tuning.
+- `python tests/e2e.py [screenshot folder]` (about 45 s): the whole app with a pretend car,
+  wheel and phone in headless Edge. Own ports and state folder, safe next to the real app.
+- `python tools/sim_car.py` + the app: try the interface by hand.

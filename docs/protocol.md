@@ -51,24 +51,35 @@ stopping, when the wheel is unplugged, and as the **discovery probe**.
 
 History: v3 (June 2026) added `rssi`, `resetReason` and `freeHeapKb` to v1.
 
-## Laptop-internal: reader → server (UDP 127.0.0.1:5055)
+## Laptop-internal: wheel reader <-> server (UDP 127.0.0.1:5055)
 
-- Raw telemetry datagrams, forwarded unchanged.
-- JSON status once a second: `{"type":"car","state":"live|failsafe|connecting|searching",
-  "ip":…, "via":…, "wheel":bool, "netError":…, "search":…}`.
+Reader to server: raw telemetry unchanged, plus JSON:
 
-## Browser ↔ server (WebSocket `/ws`, JSON)
+- `{"type":"car", "state":"live|failsafe|connecting|searching", "ip", "via", "wheelInfo", "notice", "gear", ...}`
+  once a second and on every change
+- `{"type":"setup", ...}` guided-setup screen, `{"type":"live", ...}` inputs for the Controls page
+- `{"type":"action", "action":"look_back|headlights|hud", "down":bool}` wheel buttons
 
-| type | from → to | purpose |
+Server to reader (sent back to the reader's address): `settings` `{values}`,
+`setup` `{cmd: start|learn:<control>|clear:<control>|confirm|skip|back|cancel|save|ping}`,
+`trim` `{dir: left|right|reset}`, `live`.
+
+## Browser <-> server (WebSocket `/ws`, JSON)
+
+| type | from -> to | purpose |
 |---|---|---|
-| `hello` `{role: phone\|viewer}` | browser → server | register. When both are present the server sends `start` to the phone. |
-| `start` | server → phone | create a fresh WebRTC offer |
-| `offer` / `answer` / `ice` | phone ↔ viewer (relayed) | WebRTC signaling |
-| `restart` | viewer → server | cockpit wants a new video connection (failed / frozen) → `start` |
-| `telemetry` | server → all | decoded car telemetry (drives the HUD and the phone's camera flip) |
-| `status` | server → viewer | phone connected?, car status, phone URLs for the QR code |
-| `cam` / `camcaps` | viewer ↔ phone | zoom/torch control and capabilities |
-| `diag` `{msg}` | browser → server | printed in the launcher console (`[phone] …`, `[viewer] …`) |
+| `hello` `{role: phone or viewer}` | browser -> server | register; when both are present the phone gets `start` |
+| `start` | server -> phone | make a fresh WebRTC offer |
+| `offer` `answer` `ice` | phone <-> viewer | WebRTC signaling, relayed |
+| `restart` | viewer -> server | video failed or froze, start again |
+| `telemetry` `status` `settings` | server -> browsers | dashboard, what's connected, current settings |
+| `lookback` `{down}` | server -> phone | show the rear camera while held |
+| `cam` `{lens}` / `camcaps` | viewer <-> phone | choose a lens / what the camera can do |
+| `setup` `trim` `live` | viewer -> server | passed to the reader; accepted from this laptop only |
+| `diag` `{msg}` | browser -> server | printed in the log |
+
+HTTP, this laptop only: `/api/settings` (GET, POST `{values}`, `{preset}` or `{reset: tab}`),
+`/api/doctor`, `/api/app` `{do: quit|restart|logs}`.
 
 ## mDNS
 

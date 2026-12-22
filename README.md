@@ -1,140 +1,104 @@
-# FPV RC Car — drive a real RC car from a sim-racing rig
+# FPV RC Car: drive a real RC car from a sim-racing rig
 
-Drive a physical RC car with a Logitech G29 wheel, pedals and handbrake, while
-watching a live first-person video feed from a phone mounted in the car, with a
-telemetry HUD over the picture. Shift into reverse and the feed flips to the
-phone's other camera automatically. The goal: a backyard RC car that feels like
-sitting in the driver's seat.
+Drive a physical RC car with a racing wheel, pedals and paddle shifters, watching live
+first-person video from a phone mounted in the car, with a dashboard over the picture.
+Select reverse and the view flips to the phone's rear-facing camera.
 
-**No IP addresses to configure.** The laptop finds the car on whatever network
-it's on, and the phone connects by scanning a QR code on the cockpit screen.
+![Architecture](docs/architecture.svg)
 
-![Architecture — data flow](docs/architecture.svg)
+## Every day
 
-## Quick start
+1. Turn on the wheel and the car.
+2. Double-click **RC Car** on the desktop.
+3. On the phone in the car: scan the code on the screen, tap **Start streaming**. (After the
+   first time it starts by itself when you open the page.)
 
-```bash
-pip install -r requirements.txt
-python launch.py
-```
+Right paddle = gear up, left paddle = gear down, both = neutral. Close the window to stop.
 
-1. Power the car. Put the laptop on the same WiFi as the car.
-2. `python launch.py` finds the car and opens the cockpit in your browser.
-3. On the phone in the car, scan the QR code on the cockpit → **Start streaming**.
+The start screen shows what's connected and what to do about anything that isn't.
 
-That's it. If something doesn't connect: `python launch.py --doctor`.
+## Settings
+
+![Settings](docs/settings.png)
+
+Click **Settings** (or press Esc). Everything applies immediately and is remembered.
+
+| Tab | What's there |
+|---|---|
+| Driving | Beginner / Normal / Sport, top speed, reverse speed, pedal feel, steering sensitivity, brakes, gearbox |
+| Controls | Live view of your wheel, change any button or pedal, straight-line trim, guided setup for a new wheel |
+| Video | Quality, frame rate, lens, zoom, headlights (phone flash), rotate, mirror, brightness |
+| Display and sound | Dashboard size and colour, engine sound, connection alarm, start in fullscreen |
+| Connection | What's connected, **Find the problem**, restart, drive logs, phone certificate |
+
+**A different wheel?** A Fanatec ClubSport V2.5 and a Logitech G29 (with shifter) work as they
+are. Anything else starts the guided setup by itself: "pull the right paddle", "press the gas".
+
+Keys: `Esc` settings, `F` fullscreen, `H` dashboard, `R` rotate, `M` mirror.
+
+## When something doesn't work
+
+1. Read the start screen: it says what to do.
+2. Settings > Connection > **Find the problem**.
+3. Double-click the RC Car icon again: that restarts everything.
+4. Icon broken (e.g. after a Python update)? Run `RC Car.cmd` in this folder; it repairs itself.
+5. [docs/troubleshooting.md](docs/troubleshooting.md)
+
+To start over with factory settings, delete the `.rccar` folder.
+
+## Install on another Windows PC
+
+Install [Python 3.12+](https://www.python.org/downloads/), download this repo, double-click
+`RC Car.cmd`. It installs what it needs and creates the desktop icon. Say yes if Windows
+Firewall asks (Private networks), or the phone can't connect.
 
 ## How it works
 
-Two independent data paths share one laptop:
+Two independent paths meet on the laptop:
 
-- **Control + telemetry** (UDP): `rccar/g29_reader.py` reads the wheel and sends a
-  50 Hz binary packet (steering, throttle, brake, handbrake, gear, trim) to the
-  ESP32 in the car, which drives the steering servo and ESC and streams
-  telemetry back at 10 Hz. The reader forwards telemetry to the stream server.
-- **Video** (WebRTC): the phone sends its camera peer-to-peer to the laptop
-  browser. `rccar/stream_server.py` only brokers the connection, serves the
-  pages over HTTPS (phones require it for camera access) and fans telemetry out
-  to the HUD over a WebSocket.
+- **Control** (UDP): `rccar/wheel_reader.py` reads the wheel and sends a 50 Hz packet to the
+  ESP32 in the car, which drives the servo and motor controller and sends telemetry back.
+- **Video** (WebRTC): the phone streams straight to the cockpit window.
+  `rccar/stream_server.py` only connects the two, serves the pages and holds the settings.
 
-### Finding the car (no fixed IP)
+The car is found automatically on any network (last address, `rc-car.local`, broadcast), and
+found again if it restarts. The phone gets the laptop's address from the QR code.
 
-The car answers any valid control packet with telemetry, so the reader sends a
-**neutral** packet everywhere the car might be and locks onto whoever answers.
-Every method runs in parallel:
+### Safety behaviour
 
-| Method | Works when |
-|---|---|
-| last known IP (`.rccar/car.json`) | the car kept its address — instant |
-| mDNS `rc-car.local` | the router passes multicast (most do) |
-| Windows resolver `rc-car.local` | Windows 10+ mDNS |
-| UDP broadcast on every LAN interface | always on a normal home/hotspot network |
-| `--car-ip` / `RC_CAR_IP` | you want to force one (optional) |
+- Always starts in neutral, and returns there if the wheel is unplugged or freezes.
+- Leaving neutral needs the gas released. After the car has been gone for 1.5 s or more, the
+  gas has to be released once before it moves again.
+- Closing the window stops the car. If the laptop disappears, the car stops itself in 0.6 s.
+- Only this laptop can change settings or controls; other devices on the WiFi can't.
 
-If telemetry goes silent for 3 s (reboot, new DHCP lease, out of range), the
-reader goes back to searching — sending only neutral probes, never stale
-steering — and re-locks the moment the car answers, at whatever IP it has now.
-VPN adapters (Tailscale) and link-local addresses are ignored.
-
-### Connecting the phone (no fixed IP)
-
-The cockpit page shows a QR code for the phone URL, picking the laptop address
-on the **car's** subnet (the launcher prints the same QR code in the terminal).
-HTTPS uses a private certificate authority created on first run: install
-`/ca.crt` on the phone once and the certificate warning is gone on every
-network; otherwise tap *Advanced → Proceed* as before.
-
-## Repo layout
+### Files
 
 ```
-launch.py                one command: server + wheel reader, restarts, cleanup
-rccar/                   laptop side (Python)
-  g29_reader.py          wheel -> car control loop, telemetry, drive logs
-  stream_server.py       HTTPS + WebRTC signaling + telemetry fan-out + QR
-  discovery.py           finds the car (cache / mDNS / resolver / broadcast)
-  mdns.py                tiny dependency-free mDNS client
-  netinfo.py             laptop interfaces: Wi-Fi vs Ethernet vs VPN
-  certs.py               local CA + auto re-issued server certificate
-  protocol.py            packet formats (keep in sync with the firmware)
-  config.py              settings, all env-overridable (no IPs)
-  web/viewer.html        cockpit: video + HUD + phone QR + video diagnostics
-  web/phone.html         phone: camera capture, lens/quality, reverse switch
+RC Car.cmd               start + repair (the desktop icon does the same, minus repair)
+launch.py                starts, watches and stops everything
+rccar/
+  settings.py            every setting in one table: add a line, get a control on the page
+  controls.py            wheel mapping, gearbox, pedal and steering tuning
+  setup_wizard.py        guided setup and re-learning single controls
+  devices.py             reads the controllers
+  wheel_reader.py        wheel -> car at 50 Hz, telemetry, drive logs
+  stream_server.py       pages, video signaling, settings, status
+  discovery.py mdns.py netinfo.py    finding the car, picking the right network
+  certs.py protocol.py lifecycle.py config.py
+  web/                   viewer.html + cockpit.js + settings.js (laptop), phone.html, vr.html
 firmware/car_link_rx/    ESP32 sketch (see firmware/README.md)
-tools/
-  flash.py               build + OTA-flash the car (finds it automatically)
-  doctor.py              network diagnosis (python launch.py --doctor)
-  find_car.py            where is the car / what firmware is it running
-  analyze_log.py         root-cause a drive log (reboots, freezes, RF, laptop)
-  sim_car.py             fake car for testing without hardware
-docs/                    hardware, protocol, troubleshooting, project history
+tools/                   doctor, find_car, flash, analyze_log, sim_car (a pretend car)
+tests/                   python -m unittest tests.test_controls ; python tests/e2e.py
+docs/                    hardware, protocol, troubleshooting, history
+.rccar/                  your settings, controls, certificates (never uploaded)
 ```
 
-## Common tasks
+`/vr` is an experimental Quest page that shows the video on a big curved screen.
 
-| Task | Command |
-|---|---|
-| Drive | `python launch.py` |
-| Something won't connect | `python launch.py --doctor` |
-| Where's the car? | `python tools/find_car.py` |
-| Flash new firmware (OTA) | `python tools/flash.py` |
-| Why did the last drive glitch? | `python tools/analyze_log.py` |
-| Work on the UI without the car | `python tools/sim_car.py` + `python launch.py` |
-| Full-screen terminal HUD | `python -m rccar.g29_reader` |
+## The car's ESP32 has a dead USB port
 
-## Configuration
+It can only be flashed over WiFi, with `python tools/flash.py`.
+Read [firmware/README.md](firmware/README.md) first.
 
-Nothing needs configuring. Optional overrides (environment variables):
-
-| Setting | Env var | Default |
-|---|---|---|
-| Car IP to try first | `RC_CAR_IP` (or `--car-ip`) | discovered |
-| Car mDNS hostname | `RC_CAR_HOST` | `rc-car` |
-| Car UDP port | `RC_CAR_PORT` | `4210` |
-| Control rate (Hz) | `RC_SEND_HZ` | `50` |
-| Silence before re-search (s) | `RC_CAR_LOST_S` | `3` |
-| HTTPS port | `RC_HTTPS_PORT` | `8443` |
-| Reader → server telemetry port | `RC_TELE_PORT` | `5055` |
-
-Wheel calibration (axis indices, steering endpoints, gear buttons, trim d-pad)
-lives at the top of `rccar/g29_reader.py`. The standalone HUD
-(`python -m rccar.g29_reader`) shows a live button/hat probe to help remap a
-different wheel.
-
-## ⚠️ The car's ESP32 has a dead USB port
-
-It can only be flashed over WiFi. Firmware 2.x uses the bootloader's app
-rollback: a new image must prove it can rejoin WiFi and keep OTA running for
-20 s, or the car reverts to the previous firmware by itself. Use
-`tools/flash.py` (it checks and reports all of this). Details:
-[firmware/README.md](firmware/README.md).
-
-## More
-
-- [Hardware, wiring and power](docs/hardware.md)
-- [Wire protocol](docs/protocol.md)
-- [Troubleshooting](docs/troubleshooting.md), including every problem hit so far
-- [Project history and roadmap](docs/history.md)
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+MIT licence, see [LICENSE](LICENSE).

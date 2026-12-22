@@ -16,9 +16,9 @@
 | Part | Notes |
 |---|---|
 | Laptop, Windows 11, Intel Wi-Fi 6 AX201 | Runs `launch.py`. Python 3.14. |
-| Logitech G29 wheel + pedals | pygame name match "Driving Force". Axes: 0 steer, 1 gas, 2 brake, 3 clutch (unused). |
-| G29 H-shifter | Buttons 12–17 = gears 1–5 and R (gear code 6, slow reverse); pushing down (button 18) = code 7 (full reverse). |
-| USB handbrake | pygame name match "HANDBRAKE", axis 0 + button 0. Optional. |
+| Fanatec ClubSport Wheel Base V2.5 + CSL Elite LC pedals, paddle shifters | Since December 2026. Pedals plugged into the base. Works without setup. |
+| Logitech G29 + H-shifter | The original wheel, still supported. |
+| ODDOR USB handbrake | Optional, picked up by itself. |
 
 ## Power (read this: the logs show a brownout)
 

@@ -1,0 +1,265 @@
+"""
+End-to-end check with no hardware: fake car + fake wheel + two real (headless) browsers,
+one of them playing the phone with a fake camera. Uses its own ports and state folder, so
+it can run next to the real app.      python tests/e2e.py [screenshot folder]
+"""
+import asyncio
+import base64
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+
+import aiohttp
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+BASE, TWIN = "g|8|108|1", "g|12|63|4"
+NAME = "FANATEC ClubSport Wheel Base V2.5"
+NOWIN = subprocess.CREATE_NO_WINDOW
+
+
+# A drawn camera. Edge's own fake device sometimes ends by itself after a second.
+CAMERA = """navigator.mediaDevices.getUserMedia = async (c) => {
+  const k = document.createElement('canvas'), g = k.getContext('2d'); k.width = 1280; k.height = 720; let n = 0;
+  setInterval(() => { g.fillStyle = '#4b6b4f'; g.fillRect(0, 300, 1280, 420); g.fillStyle = '#8fb4cc'; g.fillRect(0, 0, 1280, 300);
+    g.fillStyle = '#54585c'; g.beginPath(); g.moveTo(560, 300); g.lineTo(720, 300); g.lineTo(1150, 720); g.lineTo(130, 720); g.fill();
+    g.fillStyle = '#eee'; for (let i = 0; i < 6; i++) { const y = 300 + ((i * 70 + n * 6) % 420), w = 2 + (y - 300) / 30; g.fillRect(640 - w / 2, y, w, w * 3); } n++; }, 33);
+  return k.captureStream(30); }; 0"""
+
+
+class Wheel:
+    def __init__(self, path):
+        self.path, self.axes, self.down, self.hat = path, [0.0, 1, 0, 0, 1, 1, 1, 0], [], [0, 0]
+        self.moved, self.on, self.name = [1, 4, 5, 6], True, NAME
+        self.write()
+
+    def write(self):
+        rows = [{"key": TWIN, "name": self.name, "axes": [0.0] * 12, "buttons": 63, "hats": 4, "down": [],
+                 "hat": [0, 1], "moved": []},
+                {"key": BASE, "name": self.name, "axes": self.axes, "buttons": 108, "hats": 1,
+                 "down": self.down, "hat": self.hat, "moved": self.moved}] if self.on else []
+        with open(self.path + ".t", "w") as f:
+            json.dump(rows, f)
+        for _ in range(50):
+            try:
+                os.replace(self.path + ".t", self.path); return
+            except PermissionError:
+                time.sleep(0.005)
+
+    async def axis(self, a, *values):
+        for v in values:
+            start = self.axes[a]
+            for i in range(1, 7):
+                self.axes[a] = start + (v - start) * i / 6
+                if a not in self.moved:
+                    self.moved.append(a)
+                self.write(); await asyncio.sleep(0.03)
+
+    async def press(self, b):
+        self.down = [b]; self.write(); await asyncio.sleep(0.12)
+        self.down = []; self.write(); await asyncio.sleep(0.15)
+
+
+class Page:
+    """Just enough of the Chrome DevTools protocol."""
+    def __init__(self, ws):
+        self.ws, self.n, self.wait, self.errors = ws, 0, {}, []
+        self.task = asyncio.create_task(self.read())
+
+    async def read(self):
+        async for m in self.ws:
+            d = json.loads(m.data)
+            if d.get("id") in self.wait:
+                self.wait.pop(d["id"]).set_result(d)
+            elif d.get("method") == "Runtime.exceptionThrown":
+                e = d["params"]["exceptionDetails"]
+                self.errors.append(e.get("exception", {}).get("description", e["text"]))
+
+    async def cmd(self, method, **params):
+        self.n += 1
+        f = self.wait[self.n] = asyncio.get_running_loop().create_future()
+        await self.ws.send_json({"id": self.n, "method": method, "params": params})
+        return (await asyncio.wait_for(f, 15)).get("result", {})
+
+    async def js(self, code):
+        r = await self.cmd("Runtime.evaluate", expression=code, awaitPromise=True, returnByValue=True)
+        if "exceptionDetails" in r:
+            raise RuntimeError(r["exceptionDetails"]["exception"].get("description"))
+        return r["result"].get("value")
+
+    async def until(self, code, what, seconds=12):
+        end, last = time.time() + seconds, ""
+        while time.time() < end:
+            try:
+                if await self.js(code):
+                    print("  ok   ", what); return
+            except RuntimeError as e:         # page still loading
+                last = e
+            await asyncio.sleep(0.1)
+        raise AssertionError(f"never happened: {what} {last}")
+
+    async def shot(self, path):
+        r = await self.cmd("Page.captureScreenshot", format="png")
+        with open(path, "wb") as f:
+            f.write(base64.b64decode(r["data"]))
+
+
+async def browser(session, tmp, port, url, *flags):
+    p = subprocess.Popen([EDGE, "--headless=new", f"--remote-debugging-port={port}", "--window-size=1600,900",
+                          f"--user-data-dir={tmp}/b{port}", "--no-first-run", "--ignore-certificate-errors",
+                          "--autoplay-policy=no-user-gesture-required", *flags, url],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(80):
+        try:
+            async with session.get(f"http://127.0.0.1:{port}/json") as r:
+                t = next(t for t in await r.json() if t["type"] == "page" and url.split("://")[1] in t["url"])
+                page = Page(await session.ws_connect(t["webSocketDebuggerUrl"], max_msg_size=0))
+                await page.cmd("Runtime.enable")
+                return p, page
+        except (aiohttp.ClientError, StopIteration):
+            await asyncio.sleep(0.15)
+    raise RuntimeError("browser didn't start")
+
+
+async def main(shots):
+    procs = []
+    tmp = tempfile.mkdtemp(prefix="rc-e2e-")
+    wheel = Wheel(os.path.join(tmp, "wheel.json"))
+    env = dict(os.environ, RC_CAR_PORT="4299", RC_TELE_PORT="5099", RC_HTTPS_PORT="8499", RC_LOCAL_PORT="8498",
+               RC_STATE_DIR=os.path.join(tmp, "state"), RC_LOG_DIR=os.path.join(tmp, "logs"),
+               RC_FAKE_WHEEL=wheel.path, RC_CAR_IP="127.0.0.1", PYTHONIOENCODING="utf-8")
+    log = open(os.path.join(tmp, "app.log"), "w", encoding="utf-8")
+
+    def run(*a):
+        p = subprocess.Popen([sys.executable, *a], cwd=REPO, env=env, stdout=log, stderr=log, creationflags=NOWIN)
+        procs.append(p)
+        return p
+    car = run("tools/sim_car.py")
+    app = run("launch.py", "--no-browser")
+    try:
+        async with aiohttp.ClientSession() as s:
+            for _ in range(80):
+                try:
+                    async with s.get("http://127.0.0.1:8498/api/status") as r:
+                        await r.json(); break
+                except aiohttp.ClientError:
+                    await asyncio.sleep(0.1)
+            p, ui = await browser(s, tmp, 9331, "http://127.0.0.1:8498/"); procs.append(p)
+            shot = (lambda n: ui.shot(os.path.join(shots, n + ".png"))) if shots else (lambda n: asyncio.sleep(0))
+
+            print("first start")
+            await ui.until("checks()[0][1]==='ok' && checks()[1][1]==='ok'", "wheel and car ready with no setup")
+            await asyncio.sleep(0.4); await shot("1-start")
+            p, ph = await browser(s, tmp, 9332, "https://127.0.0.1:8499/phone"); procs.append(p)
+            await ph.until("typeof goBtn==='object' && document.readyState==='complete'", "phone page")
+            await ph.js(CAMERA)
+            await ph.js("goBtn.click(); goBtn.click()")      # an impatient double tap
+            await ph.until("document.getElementById('gate').classList.contains('hidden')", "phone streaming")
+            await ui.until("videoPlaying && !document.querySelector('#start:not(.hidden)')", "video on the cockpit", 20)
+
+            print("driving")
+            await wheel.press(4)
+            await ui.until("$('gear').textContent==='1'", "right paddle: 1st gear")
+            await wheel.press(4); await wheel.axis(1, -1); await wheel.axis(0, 0.1)
+            await ui.until("tele.gear===2 && tele.escOff===200 && tele.steer>450", "2nd gear, full gas, half steering reach the car")
+            await shot("2-driving")
+            await wheel.axis(1, 1); await wheel.axis(0, 0)
+            for _ in range(3): await wheel.press(5)
+            await ui.until("$('gear').textContent==='R'", "left paddle down to reverse")
+            await ph.until("curFacing==='user'", "phone flips to the rear view")
+            await wheel.press(4)
+            await wheel.axis(1, -1); await wheel.press(4)
+            await ui.until("/Lift off/.test($('toast').textContent)", "refuses 1st gear with the gas down, and says why")
+            await wheel.axis(1, 1)
+
+            print("settings")
+            await ui.js("openSettings('driving')")
+            await ui.until("document.querySelectorAll('.set').length>=12", "settings page built")
+            await asyncio.sleep(0.3); await shot("3-settings-driving")
+            await ui.js("[...document.querySelectorAll('.modes button')][0].click()")
+            await ui.until("S.top_speed===35 && document.querySelector('.modes button').getAttribute('aria-pressed')==='true'", "Beginner mode")
+            await wheel.press(4); await wheel.axis(1, -1)
+            await ui.until("tele.gear===1 && tele.escOff===35", "speed limit reaches the car", 5)
+            await wheel.axis(1, 1); await wheel.press(5)
+            for t in ("video", "display", "connection", "controls"):
+                await ui.js(f"openSettings('{t}')"); await asyncio.sleep(0.4); await shot("4-settings-" + t)
+            await ui.js("set('quality','480'); set('headlights',true)")
+            await ph.until("curQuality==='480' && desiredTorch===true", "camera settings reach the phone")
+
+            print("controls")
+            await wheel.axis(5, -0.6)
+            await ui.until("parseFloat([...document.querySelectorAll('#page .fill')][2].style.width)>90", "live brake bar")
+            await wheel.axis(5, 1)
+            await ui.js("setup('learn:headlights')")
+            await ui.until("!$('wizard').classList.contains('hidden')", "asks for a button")
+            await wheel.press(20)
+            await ui.until("status.car.wheelInfo.bindings.headlights==='Button 21'", "button learned")
+            await wheel.press(20); await ui.until("S.headlights===false", "and it works")
+            await ui.js("setup('start')")
+            script = [("up", wheel.press(4)), ("down", wheel.press(5)), ("left", wheel.axis(0, -0.3)), (None, wheel.press(4)),
+                      ("right", wheel.axis(0, 0.3)), (None, wheel.press(4)), ("center", wheel.axis(0, 0)), (None, wheel.press(4)),
+                      ("gas", wheel.axis(1, -1, 1)), ("brake", wheel.axis(5, -0.4, 1)), ("handbrake", wheel.press(4)), ("trim_left", wheel.press(4))]
+            for step, act in script:
+                if step:
+                    await ui.until(f"wz && wz.step==='{step}'", "setup: " + step)
+                    if step == "left": await shot("5-setup-left")
+                await act
+            await ui.until("wz && wz.step==='test'", "setup: test")
+            await wheel.axis(1, -1); await shot("6-setup-test"); await wheel.axis(1, 1); await wheel.axis(5, -0.4, 1)
+            await ui.until("!$('wz_save').disabled", "save unlocks after trying both pedals")
+            await ui.js("$('wz_save').click()")
+            await ui.until("!wz && status.car.wheel", "saved and driving again")
+
+            print("things going wrong")
+            await ui.js("closeSettings()")
+            await wheel.press(4); await ui.until("$('gear').textContent==='1'", "in gear")
+            wheel.on = False; wheel.write()
+            await ui.until("/Wheel is off/.test($('banner').textContent) && tele.gear===0", "wheel unplugged: warning, car in neutral")
+            wheel.on = True; wheel.write()
+            await ui.until("$('banner').classList.contains('hidden') && status.car.gear===0", "wheel back, stays in neutral")
+            car.kill()
+            await ui.until("/Lost the car/.test($('banner').textContent)", "car lost: warning"); await shot("7-car-lost")
+            await wheel.press(4); await wheel.axis(1, -1)
+            await asyncio.sleep(1.2)
+            car = run("tools/sim_car.py")
+            await ui.until("status.car.state==='live' && tele.gear===1", "car back by itself")
+            await asyncio.sleep(0.5)
+            assert await ui.js("tele.escOff") == 0, "car must not take off with the gas already down"
+            print("  ok    no take-off: gas has to be released first")
+            await ui.until("/Lift off/.test($('toast').textContent)", "and it says so")
+            await wheel.axis(1, 1, -1); await ui.until("tele.escOff>0", "then it drives")
+
+            print("leaving")
+            async with s.post("http://127.0.0.1:8498/api/app", json={"do": "quit"}, headers={"Origin": "http://evil.example"}) as r:
+                assert r.status == 403; print("  ok    other websites can't control it")
+            async with s.get("https://127.0.0.1:8499/api/settings", ssl=False, headers={"Host": "192.168.2.146:8499"}) as r:
+                assert r.status == 403
+            await ui.js("$('b_quit').click()")
+            t = time.time()
+            while app.poll() is None and time.time() - t < 8:
+                await asyncio.sleep(0.1)
+            assert app.poll() == 0, "app didn't quit"
+            print(f"  ok    Quit stops everything ({time.time() - t:.1f}s)")
+            assert not ui.errors and not ph.errors, (ui.errors, ph.errors)
+            print("  ok    no script errors\nALL GOOD")
+    except BaseException:
+        log.flush()
+        print(open(log.name, encoding="utf-8").read()[-3500:])
+        try: print("page:", await ui.js("JSON.stringify([checks(), S.top_speed, tele, wz, $('banner').textContent])"), ui.errors)
+        except Exception: pass
+        raise
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    out = sys.argv[1] if len(sys.argv) > 1 else None
+    if out:
+        os.makedirs(out, exist_ok=True)
+    asyncio.run(main(out))

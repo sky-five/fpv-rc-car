@@ -1,13 +1,24 @@
 # Troubleshooting
 
-First step for anything network-related:
+First: Settings > Connection > **Find the problem** (same as `python launch.py --doctor`).
+Second: double-click the RC Car icon again, which restarts everything.
+What the app printed last time is in `.rccar/last-run.log`.
 
-```bash
-python launch.py --doctor
-```
+| You see | Do this |
+|---|---|
+| "Wheel is off or unplugged" | Turn the wheel on, check USB, make sure it's in PC mode. |
+| "Can't see the gas pedal" | Pedal cable. |
+| A pedal or button does the wrong thing | Settings > Controls > Change next to it. |
+| "Looking for it" next to Car | Restart the car, wait 20 s. Its screen must show the same first three numbers as the laptop. |
+| Car steers the wrong way | Settings > Driving > Reverse steering direction. |
+| Car pulls to one side | Settings > Controls > Straight-line trim. At +-120 it's at the limit: re-seat the servo arm. |
+| Picture sideways or upside down | Press R, or Settings > Video > Rotate. |
+| Choppy picture | Settings > Video > 480p. |
+| Phone says "laptop unreachable" | Phone on the same WiFi? Scan the code again: the laptop's address may have changed. |
+| "Lift off the gas" and nothing moves | Safety: release the gas once. |
+| Nothing opens at all | Run `RC Car.cmd` in the project folder. |
 
-It lists the laptop's interfaces, finds the car by every method, checks the
-Windows network profile, the server, the phone and the wheel, and prints fixes.
+The rest of this page is background and older problems.
 
 ---
 
@@ -53,28 +64,22 @@ even when the laptop's IP changes:
 - **Android phone:** open the cockpit's `/ca.crt` link on the phone (or
   `https://<laptop>:8443/ca.crt`), then Settings → Security → Encryption &
   credentials → Install a certificate → CA certificate.
-- **The laptop's own browser** (optional): run it yourself in a terminal:
-  `certutil -user -addstore Root .rccar\certs\ca.crt`
+- **The laptop** doesn't need it: the cockpit runs on a local address without a certificate.
 
 The CA key lives only in `.rccar/certs/` on this laptop (gitignored). Delete that
 folder to start over with a new CA.
 
 ## Wheel input doesn't reach the car
 
-The launcher status line shows both sides:
+Settings > Controls shows what the wheel sends, live. If the bars move but the car doesn't,
+it's the connection; if they don't move, it's the wheel (Change, or guided setup).
+`.rccar/last-run.log` shows both sides on each line: `IN` = sent, `CAR` = what the car reports.
 
-```
-CAR 192.168.0.101 live 50pps … | IN str +35% drv +60% … | CAR str +35% esc +24% F G2
-```
+Throttle does nothing in **N**, and brake does nothing after reverse or after stopping (the
+"x" state in the log): both are by design, see the firmware README.
 
-- `IN` = what the wheel produces, `CAR` = what the car reports it received/applied.
-- `IN` stuck at 0 while you turn/press → wheel mapping or G HUB. Run
-  `python -m rccar.g29_reader` for the full-screen HUD with a live button/hat
-  probe, and check the axis indices at the top of `rccar/g29_reader.py`.
-- `IN` moves, `CAR` doesn't → network. Check `pps` / `lost` / `FAILSAFE`.
-- `NO WHEEL (sending neutral)` → the G29 isn't connected (hot-plugging is fine).
-- Throttle does nothing in gear **N**. Brake does nothing after reverse/stop
-  (the "x rev-armed" lockout). Both are by design, see the firmware README.
+**Fanatec note:** the base appears twice in Windows under one name. The one with 8 axes has
+the wheel and pedals (axis 0 steering, 1 gas, 5 brake, 6 clutch; paddles are buttons 4 and 5).
 
 ## The launcher crashed with "unreachable network" (WinError 10051)
 
@@ -82,11 +87,10 @@ This happened when WiFi dropped mid-session and killed the whole stack
 (2026-09-11). Fixed: network errors are now reported (`NETWORK: …`) and the reader
 keeps retrying until WiFi is back.
 
-## "Port 8443 is already in use"
+## "Another program is using port ..."
 
-`launch.py` now stops leftover copies of itself from earlier sessions automatically,
-including a stale wheel reader that would otherwise be a *second controller* for
-the car. If something else uses 8443, set `RC_HTTPS_PORT`.
+Starting the app stops an older copy of itself first, so this means a different program.
+Restart the laptop, or set `RC_HTTPS_PORT` / `RC_LOCAL_PORT`.
 
 ## The car reboots mid-drive
 
@@ -107,7 +111,7 @@ The phone page switches once the gear has been stable for 250 ms, releases the
 current camera before opening the other one (most phones can't open two), checks
 the facing the browser reports, and waits 2 s before retrying after a failure.
 The launcher console shows `[phone] camera switch … failed` with the reason.
-Use the **Lens** menu to pick the right back lens (ultra-wide works best
+Use Settings > Video > Lens to pick the right back lens (ultra-wide works best
 portrait-mounted).
 
 ## OTA flash fails

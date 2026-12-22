@@ -124,6 +124,12 @@ class CarFinder:
         self.ip, self.via = None, None
         self._next_probe = 0.0
 
+    def set_override(self, ip):
+        """An address typed into Settings: try it too (discovery still runs)."""
+        if ip:
+            with self._lock:
+                self._cands[ip] = "settings"
+
     # --- searching -------------------------------------------------------------
     def _resolver_loop(self):
         while not self._stop.is_set():

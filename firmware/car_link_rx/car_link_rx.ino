@@ -142,7 +142,7 @@ struct __attribute__((packed)) TelemetryPacket {
 };
 
 static const uint8_t MAGIC = 0xA5;
-static const uint8_t VERSION = 1;        // control (DrivePacket) protocol — must match g29_reader
+static const uint8_t VERSION = 1;        // control (DrivePacket) protocol — must match rccar/protocol.py
 static const uint8_t TELE_VERSION = 3;   // telemetry protocol — v3 added resetReason + freeHeapKb
 
 enum RvsState { RVS_IDLE, RVS_TAP, RVS_GAP, RVS_ACTIVE };

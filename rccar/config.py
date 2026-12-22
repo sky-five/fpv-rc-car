@@ -28,8 +28,8 @@ def _float(name, default):
 
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STATE_DIR = os.path.join(REPO_ROOT, ".rccar")      # certs + car IP cache (gitignored)
-LOG_DIR = os.path.join(REPO_ROOT, "logs")          # per-drive CSV logs (gitignored)
+STATE_DIR = os.environ.get("RC_STATE_DIR") or os.path.join(REPO_ROOT, ".rccar")   # settings, certs (gitignored)
+LOG_DIR = os.environ.get("RC_LOG_DIR") or os.path.join(REPO_ROOT, "logs")         # per-drive CSV logs (gitignored)
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 
 # --- Car (ESP32) ------------------------------------------------------------
@@ -45,6 +45,8 @@ SEND_HZ = _int("RC_SEND_HZ", 50)              # control packet rate
 CAR_LOST_S = _float("RC_CAR_LOST_S", 3.0)
 
 # --- Laptop stream server ----------------------------------------------------
-HTTPS_PORT = _int("RC_HTTPS_PORT", 8443)      # cockpit + phone pages
-# g29_reader -> stream_server hop on localhost (5005 was taken by another app).
+HTTPS_PORT = _int("RC_HTTPS_PORT", 8443)      # phone + headset pages
+# The laptop's own cockpit window: plain http on 127.0.0.1 only, so no certificate warning.
+LOCAL_PORT = _int("RC_LOCAL_PORT", 8480)
+# wheel_reader -> stream_server hop on localhost (5005 was taken by another app).
 TELE_UDP_PORT = _int("RC_TELE_PORT", 5055)

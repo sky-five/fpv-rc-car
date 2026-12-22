@@ -57,12 +57,6 @@
   <div id="bottom" class="bar">
     <span class="tag">Lens</span>
     <select id="lens" title="Back camera lens — pick the widest"><option value="">auto</option></select>
-    <span class="tag">Quality</span>
-    <select id="quality">
-      <option value="1080">1080p · 6 Mbps</option>
-      <option value="720" selected>720p · 3 Mbps</option>
-      <option value="480">480p · 1.2 Mbps</option>
-    </select>
     <span class="tag" id="res">—</span>
   </div>
 
@@ -90,7 +84,6 @@ const stateEl = document.getElementById("state");
 const dotEl = document.getElementById("dot");
 const camEl = document.getElementById("cam");
 const resEl = document.getElementById("res");
-const qualitySel = document.getElementById("quality");
 const lensSel = document.getElementById("lens");
 const revFlash = document.getElementById("revflash");
 
@@ -102,7 +95,8 @@ let camIds = { user:null, environment:null };
 let backCams = [];                                          // all environment-facing lenses
 let selectedBackId = null;
 try { selectedBackId = localStorage.getItem("rc_back_lens"); } catch (e) {}
-let desiredZoom = null, desiredTorch = false;
+let desiredZoom = 1, desiredTorch = false, desiredFps = 30, reverseCam = true;
+let gear = 0, lookingBack = false;
 
 // Camera follows the gear, but only once the wanted camera has been stable for
 // GEAR_SETTLE_MS (the H-shifter passes through neutral), and never faster than
@@ -144,13 +138,16 @@ async function refreshCamIds() {
   } catch (e) {}
 }
 
+function lensName(c, i) {   // strip Chrome's "camera2 N, facing back" noise
+  return c.label.replace(/^camera2\s*/i, "").replace(/,?\s*facing back/i, "").trim() || `Lens ${i + 1}`;
+}
+
 function populateLensDropdown() {
   lensSel.innerHTML = "";
   backCams.forEach((c, i) => {
     const o = document.createElement("option");
     o.value = c.deviceId;
-    // Strip Chrome's "camera2 N, facing back" noise down to something tappable.
-    o.textContent = c.label.replace(/^camera2\s*/i, "").replace(/,?\s*facing back/i, "").trim() || `Lens ${i + 1}`;
+    o.textContent = lensName(c, i);
     if (c.deviceId === selectedBackId) o.selected = true;
     lensSel.appendChild(o);
   });
@@ -171,7 +168,7 @@ function facingOf(stream) {
 // option instead of streaming the wrong view.
 async function getCamera(facing) {
   const q = QUAL[curQuality];
-  const base = { width:{ideal:q.w}, height:{ideal:q.h}, frameRate:{ideal:30} };
+  const base = { width:{ideal:q.w}, height:{ideal:q.h}, frameRate:{ideal:desiredFps} };
   const targetId = (facing === "environment" && selectedBackId) ? selectedBackId : camIds[facing];
   const attempts = [];
   if (targetId) attempts.push({ ...base, deviceId:{ exact:targetId } });
@@ -212,7 +209,7 @@ async function applyCam() {
   if (!track || !track.getCapabilities) return;
   const caps = track.getCapabilities();
   const adv = [];
-  if (caps.zoom && desiredZoom != null) {
+  if (caps.zoom && curFacing === "environment") {
     const z = Math.max(caps.zoom.min, Math.min(caps.zoom.max, desiredZoom));
     adv.push({ zoom: z });
   }
@@ -227,23 +224,29 @@ function reportCaps() {
     type: "camcaps",
     zoom: caps.zoom ? { min: caps.zoom.min, max: caps.zoom.max, step: caps.zoom.step || 0.1 } : null,
     torch: ("torch" in caps),
+    lenses: backCams.map((c, i) => ({ id: c.deviceId, name: lensName(c, i) })), lens: selectedBackId,
   });
 }
 
 async function requestWakeLock() { try { wakeLock = await navigator.wakeLock.request("screen"); } catch (e) {} }
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && wakeLock === null) requestWakeLock();
+  if (document.visibilityState === "visible" && localStream) requestWakeLock();   // Android drops it
 });
 
+let started = false;             // auto-start and a tap can both land here
 async function start() {
+  if (started) return;
+  started = true;
   errEl.textContent = "";
   try { localStream = await getCamera(curFacing); }
   catch (e) {
+    started = false;
     errEl.textContent = "Camera blocked: " + e.message +
       ". Accept the certificate (https) and grant camera permission.";
     return;
   }
   preview.srcObject = localStream;
+  watchTrack();
   await refreshCamIds();         // labels are available now that permission is granted
   updateCamLabel();
   requestWakeLock();
@@ -252,8 +255,8 @@ async function start() {
 }
 
 function connect() {
-  ws = new WebSocket(`wss://${location.host}/ws`);
-  ws.onopen = () => { setState("waiting for cockpit", null); ws.send(JSON.stringify({ type:"hello", role:"phone" })); };
+  const me = ws = new WebSocket(`wss://${location.host}/ws`);
+  ws.onopen = () => { setState("waiting for cockpit", null); me.send(JSON.stringify({ type:"hello", role:"phone" })); };
   ws.onclose = () => { setState("laptop unreachable — retrying", "warn"); setTimeout(connect, 1000); };
   ws.onmessage = async (ev) => {
     const d = JSON.parse(ev.data);
@@ -267,11 +270,9 @@ function connect() {
       if (pc && pc.remoteDescription) { try { await pc.addIceCandidate(d.candidate); } catch (e) {} }
       else pendingIce.push(d.candidate);
     } else if (d.type === "telemetry") onTelemetry(d);
-    else if (d.type === "cam") {
-      if ("zoom" in d) desiredZoom = d.zoom;
-      if ("torch" in d) desiredTorch = d.torch;
-      applyCam();
-    }
+    else if (d.type === "settings") applySettings(d.values);
+    else if (d.type === "lookback") { lookingBack = d.down; updateWant(); }
+    else if (d.type === "cam" && d.lens) { lensSel.value = d.lens; lensSel.onchange(); }
   };
 }
 
@@ -330,6 +331,7 @@ async function useStream(newStream) {
   if (videoSender) await videoSender.replaceTrack(newTrack);
   if (localStream && localStream !== newStream) localStream.getTracks().forEach((t) => t.stop());
   localStream = newStream;
+  watchTrack();
   preview.srcObject = localStream;
   await applyBitrate();
   await applyCam();
@@ -359,12 +361,35 @@ async function switchCamera(facing) {
   }
 }
 
+// Everything about the camera is set on the laptop (Settings > Video).
+async function applySettings(v) {
+  reverseCam = v.reverse_camera; desiredZoom = v.zoom; desiredTorch = v.headlights;
+  updateWant();
+  if (v.quality !== curQuality || +v.fps !== desiredFps) {
+    curQuality = v.quality; desiredFps = +v.fps;
+    if (!switching) { try { await restream(); } catch (e) { diag("quality change failed: " + e.message); } }
+  } else await applyCam();
+}
+
+// Another app (or a call) can take the camera away: get it back.
+function watchTrack() {
+  const t = localStream.getVideoTracks()[0];
+  t.onended = () => setTimeout(() => { if (!switching) restream().catch(() => watchLater()); }, 1000);
+}
+function watchLater() { setState("camera busy — retrying", "warn");
+  setTimeout(() => restream().then(() => setState("streaming", "live")).catch(watchLater), 3000); }
+
+function updateWant() {
+  // Gears 6 (R) and 7 (r2) are reverse -> front camera (faces rearward on the car).
+  const want = lookingBack || (reverseCam && (gear === 6 || gear === 7)) ? "user" : "environment";
+  if (want !== wantFacing) { wantFacing = want; wantSince = lookingBack ? 0 : performance.now(); }
+}
+
 function onTelemetry(d) {
   document.getElementById("g").textContent = "G " +
     (d.gear === 6 ? "R" : d.gear === 7 ? "r2" : d.gear);
-  // Gears 6 (R) and 7 (r2) are both reverse -> front camera (faces rearward on the car).
-  const want = (d.gear === 6 || d.gear === 7) ? "user" : "environment";
-  if (want !== wantFacing) { wantFacing = want; wantSince = performance.now(); }
+  gear = d.gear;
+  updateWant();
 }
 
 setInterval(() => {
@@ -378,11 +403,6 @@ async function restream() {
   await useStream(await getCamera(curFacing));
 }
 
-qualitySel.onchange = async () => {
-  curQuality = qualitySel.value;
-  try { await restream(); } catch (e) { setState("quality change failed", "warn"); }
-};
-
 lensSel.onchange = async () => {
   selectedBackId = lensSel.value || null;
   try {
@@ -394,6 +414,9 @@ lensSel.onchange = async () => {
 };
 
 goBtn.onclick = start;
+// Allowed before? Then don't make anyone tap a phone that's strapped inside a car.
+if (navigator.permissions) navigator.permissions.query({ name:"camera" })
+  .then((p) => { if (p.state === "granted") start(); }).catch(() => {});
 </script>
 </body>
 </html>

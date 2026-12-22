@@ -1,26 +1,30 @@
 """
-Stream server: HTTPS pages + WebRTC signaling + telemetry fan-out.
+Stream server: pages + WebRTC signaling + telemetry fan-out + settings.
 
-  https://localhost:8443/        laptop cockpit (video + HUD), shows a QR code for the phone
+  http://127.0.0.1:8480/         cockpit on this laptop (local only, no certificate needed)
   https://<laptop>:8443/phone    phone camera page (scan the QR code)
   https://<laptop>:8443/vr       Quest / WebXR cockpit (takes the video from the laptop page)
-  /ws                            WebSocket: signaling relay, telemetry, status
-  /ca.crt                        local CA — install on the phone once to silence cert warnings
+  /ws                            WebSocket: signaling relay, telemetry, status, commands
+  /ca.crt                        local CA: install on the phone once to silence cert warnings
 
-The video itself goes phone -> laptop browser directly (WebRTC P2P); this server only
-brokers the connection. Telemetry arrives from g29_reader.py on 127.0.0.1:5055.
+The video itself goes phone -> browser directly (WebRTC P2P); this server only brokers
+the connection. Telemetry arrives from wheel_reader.py on 127.0.0.1:5055, and commands
+(settings, setup wizard, trim) go back the same way.
 
-Run via `python launch.py`, or standalone:  python -m rccar.stream_server
+Anything that changes how the car drives is accepted from this laptop only.
+
+Run via launch.py, or standalone:  python -m rccar.stream_server
 """
 
 import asyncio
 import io
 import json
 import os
-import signal
 import ssl
+import subprocess
 import sys
 import time
+from urllib.parse import urlsplit
 
 try:
     from aiohttp import web, WSMsgType
@@ -28,9 +32,14 @@ try:
 except ImportError as e:
     sys.exit(f"Missing dependency ({e.name}). Run:  pip install -r requirements.txt")
 
-from . import certs, config, netinfo, protocol
+from . import certs, config, netinfo, protocol, settings
+from .lifecycle import StopSignal
 
 EXIT_PORT_IN_USE = 3
+EXIT_QUIT = 10              # the user closed the cockpit window or pressed Quit
+EXIT_RESTART = 11
+APP_MODE = os.environ.get("RC_APP") == "1"
+WINDOW_GONE_S = 2.5           # app mode: stop this long after the cockpit window closes
 
 
 class Hub:
@@ -40,10 +49,38 @@ class Hub:
         self.clients = set()
         self.roles = {"phone": None, "viewer": None}
         self.addrs = {}
-        self.car = None                # latest car status from g29_reader
+        self.car = None                # latest status from wheel_reader
         self.car_seen = 0.0
         self.phone_urls = []           # [(url, iface label)] best first
         self._printed_url = None
+        self.values = settings.load()
+        self.reader = None             # (sendto function, address) of wheel_reader
+        self.exit_code = None
+        self.stop = asyncio.Event()
+
+    def finish(self, code):
+        if self.exit_code is None:
+            self.exit_code = code
+        self.stop.set()
+
+    def to_reader(self, obj):
+        if self.reader:
+            send, addr = self.reader
+            send(json.dumps(obj).encode(), addr)
+
+    async def change_settings(self, changes):
+        """Validate, save, and tell everyone who cares."""
+        self.values.update({k: settings.clean(k, v) for k, v in changes.items()})
+        settings.save(self.values)
+        self.to_reader({"type": "settings", "values": self.values})
+        await self.broadcast({"type": "settings", "values": self.values})
+
+    async def on_action(self, action, down):
+        """A wheel button that isn't about driving."""
+        if action == "look_back":
+            await self.send_to("phone", {"type": "lookback", "down": down})
+        elif down and action in ("headlights", "hud"):
+            await self.change_settings({action: not self.values[action]})
 
     # --- sending -----------------------------------------------------------------
     async def send(self, ws, obj):
@@ -59,6 +96,13 @@ class Hub:
                 await ws.send_str(msg)
             except Exception:
                 self.clients.discard(ws)
+
+    def local_clients(self):
+        return [ws for ws in self.clients if self.addrs.get(ws) in ("127.0.0.1", "::1")]
+
+    async def broadcast_local(self, obj):
+        for ws in self.local_clients():
+            await self.send(ws, obj)
 
     async def send_to(self, role, obj):
         ws = self.roles.get(role)
@@ -120,16 +164,81 @@ def _no_cache(resp):
     return resp
 
 
-async def index(request):
-    return _no_cache(web.FileResponse(os.path.join(config.WEB_DIR, "viewer.html")))
+def _page(name):
+    async def handler(request):
+        return _no_cache(web.FileResponse(os.path.join(config.WEB_DIR, name)))
+    return handler
 
 
-async def phone(request):
-    return _no_cache(web.FileResponse(os.path.join(config.WEB_DIR, "phone.html")))
+def is_local(request):
+    """This laptop, and not a random website open in its browser talking to us."""
+    names = ("127.0.0.1", "localhost")
+    origin = request.headers.get("Origin")
+    return (request.remote in ("127.0.0.1", "::1")
+            and urlsplit("//" + request.host).hostname in names
+            and (origin is None or urlsplit(origin).hostname in names))
 
 
-async def vr(request):
-    return _no_cache(web.FileResponse(os.path.join(config.WEB_DIR, "vr.html")))
+def local_only(handler):
+    async def wrapped(request):
+        if not is_local(request):
+            raise web.HTTPForbidden(text="Only available on the laptop itself.")
+        return _no_cache(await handler(request))
+    return wrapped
+
+
+@local_only
+async def api_settings(request):
+    if request.method == "POST":
+        body = await request.json()
+        try:
+            if "preset" in body:
+                changes = settings.PRESETS[body["preset"]]["values"]
+            elif "reset" in body:
+                changes = {i["key"]: i["default"] for g in settings.SCHEMA
+                           if g["tab"] == body["reset"] for i in g["items"]}
+            else:
+                changes = body.get("values", {})
+            await hub.change_settings(changes)
+        except (KeyError, TypeError, AttributeError):
+            return web.json_response({"error": "bad request"}, status=400)
+        except ValueError as e:
+            return web.json_response({"error": str(e)}, status=400)
+        except OSError as e:
+            return web.json_response({"error": f"Couldn't save: {e.strerror}"}, status=500)
+    return web.json_response({"schema": settings.SCHEMA, "presets": settings.PRESETS,
+                              "defaults": settings.DEFAULTS, "values": hub.values})
+
+
+@local_only
+async def api_doctor(request):
+    """Run the problem finder and return its report as text."""
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, os.path.join(config.REPO_ROOT, "tools", "doctor.py"),
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT, cwd=config.REPO_ROOT,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), 60)
+    except asyncio.TimeoutError:
+        proc.kill()
+        return web.json_response({"text": "The check took too long. Restart the app and try again."})
+    return web.json_response({"text": out.decode("utf-8", "replace")})
+
+
+@local_only
+async def api_app(request):
+    """Quit / restart / open the logs folder."""
+    what = (await request.json()).get("do")
+    if what in ("quit", "restart"):
+        await hub.broadcast_local({"type": "bye", "restart": what == "restart"})
+        hub.finish(EXIT_QUIT if what == "quit" else EXIT_RESTART)
+    elif what == "logs" and sys.platform == "win32":
+        os.makedirs(config.LOG_DIR, exist_ok=True)
+        os.startfile(config.LOG_DIR)
+    else:
+        raise web.HTTPBadRequest()
+    return web.json_response({"ok": True})
 
 
 async def ca_cert(request):
@@ -155,6 +264,10 @@ async def qr_svg(request):
 
 
 async def ws_handler(request):
+    origin = request.headers.get("Origin")
+    if origin and urlsplit(origin).netloc != request.host:
+        raise web.HTTPForbidden(text="wrong origin")
+    local = is_local(request)
     ws = web.WebSocketResponse(heartbeat=20)
     await ws.prepare(request)
     hub.clients.add(ws)
@@ -178,6 +291,7 @@ async def ws_handler(request):
                           + (" (replaced an older one)" if replaced else ""), flush=True)
                 if role == "viewer":
                     hub.refresh_phone_urls()
+                await hub.send(ws, {"type": "settings", "values": hub.values})
                 if hub.roles["phone"] and hub.roles["viewer"]:
                     print("[video] phone + cockpit both here -> starting WebRTC", flush=True)
                     await hub.send_to("phone", {"type": "start"})
@@ -189,6 +303,8 @@ async def ws_handler(request):
                     print(f"[video] {role} -> {target}: {t}" + ("" if ok else " (nobody there!)"),
                           flush=True)
                 await hub.send_to(target, data)
+            elif t in ("setup", "trim", "live") and local:
+                hub.to_reader(data)
             elif t == "restart" and hub.roles.get("viewer") is ws:
                 # Only the current viewer: a cockpit that was replaced (e.g. by the
                 # headset) sees frozen video and would otherwise keep stealing it back.
@@ -206,27 +322,37 @@ async def ws_handler(request):
     return ws
 
 
-# --- telemetry from g29_reader.py ---------------------------------------------------
+# --- telemetry and status from wheel_reader.py ------------------------------------------
 
-class TelemetryProtocol(asyncio.DatagramProtocol):
+class ReaderProtocol(asyncio.DatagramProtocol):
+    def connection_made(self, transport):
+        self.transport = transport
+
     def datagram_received(self, data, addr):
         t = protocol.parse_telemetry(data)
         if t is not None:
             t["type"] = "telemetry"
             asyncio.create_task(hub.broadcast(t))
             return
-        if data[:1] == b"{":                 # JSON status from the reader
-            try:
-                status = json.loads(data)
-            except ValueError:
-                return
-            if status.get("type") == "car":
-                changed = (hub.car or {}).get("state") != status.get("state") or \
-                          (hub.car or {}).get("ip") != status.get("ip")
-                hub.car, hub.car_seen = status, time.monotonic()
-                if changed:
-                    hub.refresh_phone_urls()
-                    asyncio.create_task(hub.push_status())
+        try:
+            msg = json.loads(data)
+            kind = msg.get("type")
+        except (ValueError, AttributeError):
+            return
+        if kind == "car":
+            hub.reader = (self.transport.sendto, addr)
+            moved = (hub.car or {}).get("ip") != msg.get("ip")
+            hub.car, hub.car_seen = msg, time.monotonic()
+            if moved:
+                hub.refresh_phone_urls()
+            asyncio.create_task(hub.push_status())
+        elif kind in ("setup", "live"):
+            asyncio.create_task(hub.broadcast_local(msg))
+        elif kind == "action":
+            asyncio.create_task(hub.on_action(msg.get("action"), bool(msg.get("down"))))
+
+    def error_received(self, exc):
+        pass                # the reader restarted; its next message brings a new address
 
 
 # --- main ------------------------------------------------------------------------------
@@ -239,12 +365,48 @@ async def _watch_network(ssl_ctx):
     """Every few seconds: new IP? re-issue the cert (live) and update the phone URL."""
     while True:
         await asyncio.sleep(5)
-        cert, key, reissued = certs.ensure(_cert_ips())
-        if reissued:
-            ssl_ctx.load_cert_chain(cert, key)   # new handshakes use the new cert
-            print("Network changed: certificate re-issued for the new address.", flush=True)
+        try:
+            cert, key, reissued = certs.ensure(_cert_ips())
+            if reissued:
+                ssl_ctx.load_cert_chain(cert, key)   # new handshakes use the new cert
+                print("Network changed: certificate re-issued for the new address.", flush=True)
+        except (OSError, ValueError) as e:
+            print(f"Couldn't renew the certificate: {e}", flush=True)
         if hub.refresh_phone_urls():
             await hub.push_status()
+
+
+async def _watch_window():
+    """App mode: closing the cockpit window stops everything."""
+    gone_since = None
+    ever = False
+    while True:
+        await asyncio.sleep(0.5)
+        if hub.local_clients():
+            ever, gone_since = True, None
+        elif ever:
+            gone_since = gone_since or time.monotonic()
+            if time.monotonic() - gone_since > WINDOW_GONE_S:
+                print("Cockpit window closed.", flush=True)
+                hub.finish(EXIT_QUIT)
+
+
+async def _watch_launcher():
+    signal = StopSignal()
+    while not signal.is_set():
+        await asyncio.sleep(0.2)
+    await hub.broadcast_local({"type": "bye"})
+    hub.finish(0)
+
+
+async def _listen(runner, host, port, **kw):
+    try:
+        await web.TCPSite(runner, host, port, **kw).start()
+    except OSError as e:
+        print(f"ERROR: port {port} is already in use ({e.strerror}). Close the other program, or "
+              f"set RC_HTTPS_PORT / RC_LOCAL_PORT.", flush=True)
+        await runner.cleanup()
+        sys.exit(EXIT_PORT_IN_USE)
 
 
 async def main():
@@ -253,9 +415,13 @@ async def main():
         print("Issued a new HTTPS certificate (local CA in .rccar/certs).", flush=True)
 
     app = web.Application()
-    app.router.add_get("/", index)
-    app.router.add_get("/phone", phone)
-    app.router.add_get("/vr", vr)
+    app.router.add_get("/", _page("viewer.html"))
+    app.router.add_get("/phone", _page("phone.html"))
+    app.router.add_get("/vr", _page("vr.html"))
+    app.router.add_static("/static", config.WEB_DIR)
+    app.router.add_route("*", "/api/settings", api_settings)
+    app.router.add_post("/api/doctor", api_doctor)
+    app.router.add_post("/api/app", api_app)
     app.router.add_get("/ws", ws_handler)
     app.router.add_get("/ca.crt", ca_cert)
     app.router.add_get("/api/status", api_status)
@@ -264,45 +430,39 @@ async def main():
     ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ssl_ctx.load_cert_chain(cert, key)
 
-    runner = web.AppRunner(app, access_log=None)
+    runner = web.AppRunner(app, access_log=None, shutdown_timeout=1)
     await runner.setup()
-    try:
-        await web.TCPSite(runner, "0.0.0.0", config.HTTPS_PORT, ssl_context=ssl_ctx).start()
-    except OSError as e:
-        print(f"ERROR: port {config.HTTPS_PORT} is already in use ({e.strerror}).\n"
-              f"  Another copy of the server is probably still running in another window.\n"
-              f"  launch.py normally cleans those up; otherwise find it with\n"
-              f"    netstat -ano | findstr :{config.HTTPS_PORT}\n"
-              f"  and stop that PID, or set RC_HTTPS_PORT to another port.", flush=True)
-        await runner.cleanup()
-        sys.exit(EXIT_PORT_IN_USE)
+    await _listen(runner, "127.0.0.1", config.LOCAL_PORT)
+    await _listen(runner, "0.0.0.0", config.HTTPS_PORT, ssl_context=ssl_ctx)
 
     loop = asyncio.get_running_loop()
     try:
         await loop.create_datagram_endpoint(
-            TelemetryProtocol, local_addr=("127.0.0.1", config.TELE_UDP_PORT))
+            ReaderProtocol, local_addr=("127.0.0.1", config.TELE_UDP_PORT))
     except OSError as e:
         print(f"WARNING: can't listen for telemetry on UDP {config.TELE_UDP_PORT} ({e.strerror}); "
               f"the HUD will stay empty. Set RC_TELE_PORT to a free port.", flush=True)
 
     print("=" * 64, flush=True)
-    print(f"  Cockpit (this laptop): https://localhost:{config.HTTPS_PORT}/", flush=True)
+    print(f"  Cockpit (this laptop): http://127.0.0.1:{config.LOCAL_PORT}/", flush=True)
     hub.refresh_phone_urls()
     print("=" * 64, flush=True)
 
-    await _watch_network(ssl_ctx)
+    tasks = [asyncio.create_task(t) for t in
+             [_watch_network(ssl_ctx), _watch_launcher()] + ([_watch_window()] if APP_MODE else [])]
+    await hub.stop.wait()
+    await asyncio.sleep(0.2)               # let the goodbye reach the page
+    for t in tasks:
+        t.cancel()
+    await runner.cleanup()
+    return hub.exit_code
 
 
 def run():
-    # launch.py stops us with CTRL_BREAK; treat it like Ctrl+C.
-    if sys.platform == "win32":
-        def _on_ctrl_break(signum, frame):
-            raise KeyboardInterrupt
-        signal.signal(signal.SIGBREAK, _on_ctrl_break)
     try:
-        asyncio.run(main())
+        sys.exit(asyncio.run(main()))
     except KeyboardInterrupt:
-        print("\nServer stopped.")
+        print("Server stopped.")
 
 
 if __name__ == "__main__":

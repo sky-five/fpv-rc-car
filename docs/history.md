@@ -45,6 +45,14 @@
   - Every scattered copy (Downloads ×2, Arduino sketch folder, a Cowork backup)
     compared and merged; docs rewritten against the actual code.
 
+- **2026-10-23 — driving on the home WiFi.** Fixed the half-pressed-pedal reading at start and
+  moved wheel reading into its own process (a USB glitch used to freeze the car link for 9-24 s).
+- **2026-12-22 — turned into an app.** Fanatec with paddle shifters instead of the G29.
+  Desktop icon, own window, no terminal or certificate warning. Settings screen for
+  everything, guided setup for any wheel, single controls can be re-learned. Start screen
+  explains problems in plain words. Safety: neutral after any wheel trouble, gas must be
+  released after a lost connection. End-to-end test with a pretend car, wheel and phone.
+
 ## What the drive logs say
 
 From `tools/analyze_log.py` over the June–September logs:

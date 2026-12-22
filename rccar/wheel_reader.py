@@ -1,11 +1,12 @@
 """
-G29 wheel + pedals + handbrake  ->  car, over UDP at 50 Hz.
+Wheel, pedals and handbrake  ->  car, over UDP at 50 Hz.
 
-Also: finds the car automatically (discovery.py), forwards the car's telemetry to
-the stream server for the cockpit HUD, and writes a per-drive diagnostic CSV.
+Any wheel works: the mapping comes from the setup wizard (setup_wizard.py, controls.py).
+Also finds the car automatically (discovery.py), forwards the car's telemetry to the
+stream server for the cockpit HUD, and writes a per-drive diagnostic CSV.
 
-Run via `python launch.py` (recommended), or standalone for a full-screen
-terminal HUD:  python -m rccar.g29_reader
+Run via launch.py (recommended), or standalone for a full-screen terminal HUD:
+    python -m rccar.wheel_reader
 """
 
 import csv
@@ -19,10 +20,9 @@ import socket
 import sys
 import time
 
-import pygame
-
-from . import config, protocol
+from . import config, controls, protocol, settings
 from .discovery import CarFinder
+from .lifecycle import StopSignal
 
 # Set by launch.py: print a plain interleavable status line instead of the
 # full-screen ANSI HUD (which assumes it owns the whole terminal).
@@ -30,230 +30,135 @@ LAUNCHER_MODE = os.environ.get("RC_LAUNCHER") == "1"
 
 TELE_FORWARD = ("127.0.0.1", config.TELE_UDP_PORT)   # -> stream_server.py
 
-# --- Device + axis mapping (calibrated to one G29 unit) ----------------------
-# If a different wheel maps differently, run standalone and watch the "in" probe
-# line to find the right indices.
-WHEEL_NAME_MATCH = "Driving Force"
-HANDBRAKE_NAME_MATCH = "HANDBRAKE"
-
-AX_STEER = 0
-AX_GAS = 1
-AX_BRAKE = 2
-AX_CLUTCH = 3
-
-GEAR_BTNS = {12: 1, 13: 2, 14: 3, 15: 4, 16: 5, 17: 6}   # H-shifter gates -> gear code
-REVERSE_BTN = 18                                         # push-down reverse -> code 7
-
-HB_AXIS = 0
-HB_BTN = 0
-
-# Steering trim (default: G29 d-pad as a hat). left/right = trim, down = reset.
-TRIM_USE_HAT = True
-TRIM_HAT_INDEX = 0
-# If the d-pad shows up as buttons instead of a hat, set TRIM_USE_HAT = False
-# and fill these in using the "in" probe shown on the standalone HUD.
-TRIM_LEFT_BTN = 11
-TRIM_RIGHT_BTN = 13
-TRIM_RESET_BTN = 14
-
-STEER_LEFT = -0.98
-STEER_CENTER = -0.016
-STEER_RIGHT = 0.95
-STEER_DEADZONE = 0.04
-
 REFRESH_HZ = 20        # standalone full-screen HUD redraw rate
 STATUS_PERIOD_S = 1.0  # launch.py mode: status line rate while driving
 SEARCH_PERIOD_S = 5.0  # launch.py mode: status line rate while searching / no wheel
 
 
-def clamp(v, lo, hi):
-    return lo if v < lo else hi if v > hi else v
-
-
-def find_device(substr):
-    for i in range(pygame.joystick.get_count()):
-        js = pygame.joystick.Joystick(i)
-        if substr.lower() in js.get_name().lower():
-            return js
-    return None
-
-
-def norm_pedal(raw):
-    return clamp((1.0 - raw) / 2.0, 0.0, 1.0)
-
-
-def norm_handbrake(raw):
-    return clamp((raw + 1.0) / 2.0, 0.0, 1.0)
-
-
-def norm_steer(raw):
-    if raw <= STEER_CENTER:
-        span = STEER_CENTER - STEER_LEFT
-        out = -(STEER_CENTER - raw) / span if span else 0.0
-    else:
-        span = STEER_RIGHT - STEER_CENTER
-        out = (raw - STEER_CENTER) / span if span else 0.0
-    out = clamp(out, -1.0, 1.0)
-    if abs(out) < STEER_DEADZONE:
-        return 0.0
-    sign = 1.0 if out > 0 else -1.0
-    return sign * (abs(out) - STEER_DEADZONE) / (1.0 - STEER_DEADZONE)
-
-
-def read_gear_code(wheel):
-    if wheel.get_button(REVERSE_BTN):
-        return 7
-    for btn, gear in GEAR_BTNS.items():
-        if wheel.get_button(btn):
-            return gear
-    return 0
-
-
-def read_trim(wheel):
-    if TRIM_USE_HAT and wheel.get_numhats() > TRIM_HAT_INDEX:
-        hx, hy = wheel.get_hat(TRIM_HAT_INDEX)
-        return (1 if hx < 0 else 0, 1 if hx > 0 else 0, 1 if hy < 0 else 0)
-    l = 1 if wheel.get_button(TRIM_LEFT_BTN) else 0
-    r = 1 if wheel.get_button(TRIM_RIGHT_BTN) else 0
-    rst = 1 if wheel.get_button(TRIM_RESET_BTN) else 0
-    return (l, r, rst)
-
-
-def probe(wheel):
-    pressed = [i for i in range(wheel.get_numbuttons()) if wheel.get_button(i)]
-    hats = [wheel.get_hat(i) for i in range(wheel.get_numhats())]
-    return f"hats {hats} btns {pressed}"
+NEUTRAL_FIELDS = (0, 0, 0, 0, 0, 0)
+# If the wheel process hasn't produced a fresh reading for this long, send neutral.
+# (It stalls for seconds while Windows re-enumerates a wheel that dropped off USB.)
+INPUT_STALE_S = 0.2
+# After the car has been silent this long, the gas must be released once before it drives
+# again. Shorter WiFi blips just carry on.
+GAS_HOLD_GAP_S = 1.5
 
 
 class Inputs:
-    """What we're about to send (the local side of 'is my input reaching the car?')."""
-    def __init__(self):
-        self.steer = self.drive = self.brake = self.hb = 0.0
-        self.gear = 0
-        self.hb_btn = self.trim_l = self.trim_r = self.trim_rst = 0
-
-    def read(self, wheel, handbrake, moved):
-        """moved: (device instance id, axis) pairs that have reported motion.
-
-        pygame reports an axis as 0.0 until the device sends its first update, and
-        0.0 maps to a HALF-pressed pedal. Treat untouched pedals as released, or
-        shifting into gear before touching the gas would send 50% throttle.
-        """
-        wid = wheel.get_instance_id()
-        self.steer = norm_steer(wheel.get_axis(AX_STEER))
-        gas = norm_pedal(wheel.get_axis(AX_GAS)) if (wid, AX_GAS) in moved else 0.0
-        self.brake = norm_pedal(wheel.get_axis(AX_BRAKE)) if (wid, AX_BRAKE) in moved else 0.0
-        self.gear = read_gear_code(wheel)
-        self.trim_l, self.trim_r, self.trim_rst = read_trim(wheel)
-        if self.gear in protocol.REVERSE_GEARS:
-            self.drive = -gas
-        elif self.gear == 0:
-            self.drive = 0.0
-        else:
-            self.drive = gas
-        if handbrake is not None:
-            hid = handbrake.get_instance_id()
-            self.hb = norm_handbrake(handbrake.get_axis(HB_AXIS)) if (hid, HB_AXIS) in moved else 0.0
-            self.hb_btn = 1 if handbrake.get_button(HB_BTN) else 0
-        else:
-            self.hb, self.hb_btn = 0.0, 0
-
-    def neutral(self):
-        self.__init__()
-
-    def fields(self):
-        """(steer, drive, brake, handbrake, gear, flags) as packet integers."""
-        flags = ((self.hb_btn and protocol.FLAG_HB)
-                 | (protocol.FLAG_TRIM_L if self.trim_l else 0)
-                 | (protocol.FLAG_TRIM_R if self.trim_r else 0)
-                 | (protocol.FLAG_TRIM_RST if self.trim_rst else 0))
-        return (int(clamp(round(self.steer * 1000), -1000, 1000)),
-                int(clamp(round(self.drive * 1000), -1000, 1000)),
-                int(clamp(round(self.brake * 1000), 0, 1000)),
-                int(clamp(round(self.hb * 1000), 0, 1000)),
-                self.gear, flags)
-
-    @classmethod
-    def from_fields(cls, f):
-        """Rebuild for display from fields() (the network process never touches pygame)."""
-        inp = cls()
-        inp.steer, inp.drive, inp.brake, inp.hb = f[0] / 1000, f[1] / 1000, f[2] / 1000, f[3] / 1000
-        inp.gear, flags = f[4], f[5]
-        inp.hb_btn = 1 if flags & protocol.FLAG_HB else 0
-        inp.trim_l = 1 if flags & protocol.FLAG_TRIM_L else 0
-        inp.trim_r = 1 if flags & protocol.FLAG_TRIM_R else 0
-        inp.trim_rst = 1 if flags & protocol.FLAG_TRIM_RST else 0
-        return inp
+    """What we're sending, for display ('is my input reaching the car?')."""
+    def __init__(self, f=NEUTRAL_FIELDS):
+        self.steer, self.drive, self.brake, self.hb = (v / 1000 for v in f[:4])
+        self.gear = f[4]
 
 
-NEUTRAL_FIELDS = (0, 0, 0, 0, 0, 0)
-# If the wheel process hasn't produced a fresh reading for this long, send neutral.
-# (It stalls for seconds while Windows re-enumerates a flaky G29.)
-INPUT_STALE_S = 0.2
+def input_worker(shared, stamp, events, commands):
+    """Separate process: read the controllers as fast as possible, run the setup wizard.
 
+    Runs apart from the network loop because pygame/SDL can block for many seconds while
+    Windows re-enumerates a wheel that dropped off USB (seen: 24 s). In one process that
+    froze the 50 Hz sender, the car failsafed and got "lost". Now the network side keeps
+    the link alive and sends neutral while this is stuck.
 
-def input_worker(shared, stamp, probe_buf, events):
-    """Separate process: read the wheel/pedals/handbrake as fast as possible.
-
-    Runs apart from the network loop because pygame/SDL can block for many seconds
-    while Windows re-enumerates a G29 that dropped off USB (seen: 24 s). In one
-    process that froze the 50 Hz sender, the car failsafed and got "lost". Now the
-    network side keeps the link alive and sends neutral while this is stuck.
-
-    shared: Array('i', 7) = fields() + wheel_ok. stamp: Value('d') time.monotonic()
-    of the last reading. probe_buf: button/hat probe text. events: Queue of
-    (kind, text) messages for the main process to print/log.
+    shared: Array('i', 9) = packet fields, wheel_ok, raw steering, raw gas. stamp: time.monotonic() of the last
+    reading. events: Queue of (kind, value) for the main process. commands: Queue of
+    setup-wizard commands (str) or new settings (dict) from the cockpit page.
     """
     import multiprocessing
+    from .devices import open_devices
+    from .setup_wizard import Wizard
+
     for sig in ("SIGINT", "SIGBREAK"):           # the parent handles shutdown
         if hasattr(signal, sig):
             signal.signal(getattr(signal, sig), signal.SIG_IGN)
     parent = multiprocessing.parent_process()
 
-    pygame.init()
-    pygame.joystick.init()
-    wheel = find_device(WHEEL_NAME_MATCH)
-    handbrake = find_device(HANDBRAKE_NAME_MATCH)
-    events.put(("wheel_init", wheel.get_name() if wheel else ""))
-    events.put(("hb_init", handbrake.get_name() if handbrake else ""))
+    source = open_devices()
+    profiles = controls.load_profiles()
+    values = settings.load()
+    wizard = Wizard()
+    mapper = None
+    last_status = last_notice = None
+    last_cmd_t = last_loop = time.monotonic()
+    next_parent_check = next_setup_msg = 0.0
+    changed = True
 
-    inp = Inputs()
-    moved = set()    # (instance id, axis) that have reported real motion
-    next_parent_check = next_probe = 0.0
     while True:
         now = time.monotonic()
         if now >= next_parent_check:
             next_parent_check = now + 0.5
             if parent is not None and not parent.is_alive():
                 return                               # orphaned: release the wheel
-        for ev in pygame.event.get():
-            if ev.type == pygame.JOYAXISMOTION:
-                moved.add((ev.instance_id, ev.axis))
-            elif ev.type in (pygame.JOYDEVICEADDED, pygame.JOYDEVICEREMOVED):
-                had = wheel is not None
-                wheel = find_device(WHEEL_NAME_MATCH)
-                handbrake = find_device(HANDBRAKE_NAME_MATCH)
-                if had and wheel is None:
-                    events.put(("wheel_lost", ""))
-                elif not had and wheel is not None:
-                    events.put(("wheel_found", wheel.get_name()))
-        if wheel is not None:
+
+        while True:
             try:
-                inp.read(wheel, handbrake, moved)
-            except pygame.error:
-                wheel = None
-                inp.neutral()
-        else:
-            inp.neutral()          # safety: no wheel = neutral, never stale input
+                cmd = commands.get_nowait()
+            except queue.Empty:
+                break
+            if isinstance(cmd, dict):
+                values = cmd
+                if mapper is not None:
+                    mapper.s = values
+                continue
+            last_cmd_t = now
+            was = wizard.active
+            wizard.command(cmd)
+            if wizard.result:
+                controls.save_profile(wizard.result)
+                profiles, wizard.result = controls.load_profiles(), None
+                events.put(("saved", profiles[0]["name"]))
+                changed = True
+            if was and not wizard.active:
+                events.put(("setup", wizard.state()))
+                changed, mapper = True, None
+        if wizard.active and now - last_cmd_t > 10:  # the page was closed mid-setup
+            wizard.command("cancel")
+            changed, mapper = True, None
+
+        changed = source.poll() or changed
+        if now - last_loop > 0.5:                    # we were frozen: never resume in gear
+            mapper = None
+            changed = True
+        last_loop = time.monotonic()
+
+        if changed:
+            changed = False
+            profile, problem, needs_setup = controls.choose_profile(source.devs, profiles)
+            wizard.current = profile
+            if profile is None:
+                mapper = None
+            elif mapper is None or mapper.p != profile:
+                mapper = controls.Mapper(profile, values=values)    # (re)start in neutral
+            status = {"ok": profile is not None, "problem": problem, "needsSetup": needs_setup,
+                      "name": profile["name"] if profile else "",
+                      "bindings": {k: controls.describe(b, source.devs)
+                                   for k, b in controls.bindings(profile).items()} if profile else {},
+                      "shifter": profile["shift"]["mode"] if profile else "",
+                      "devices": sorted({d.name for d in source.devs.values()})}
+            if status != last_status:
+                last_status = status
+                events.put(("wheel", status))
+
+        fields, notice, raw = NEUTRAL_FIELDS, "", (0.0, 0.0)
+        if wizard.active:
+            wizard.feed(source.devs)
+            if now >= next_setup_msg:
+                next_setup_msg = now + 0.05
+                events.put(("setup", wizard.state()))
+        elif mapper is not None:
+            try:
+                fields = mapper.read(source.devs)
+                notice, raw = mapper.current_notice(), mapper.raw
+                for action in mapper.take_actions():
+                    events.put(("action", action))
+            except (KeyError, IndexError):           # vanished between poll and read
+                mapper, changed = None, True
+        if notice != last_notice:
+            last_notice = notice
+            events.put(("notice", notice))
         with shared.get_lock():
-            shared[:] = list(inp.fields()) + [1 if wheel is not None else 0]
+            shared[:] = list(fields) + [1 if mapper is not None else 0,
+                                          int(raw[0] * 1000), int(raw[1] * 1000)]
             stamp.value = time.monotonic()
-        if wheel is not None and now >= next_probe:
-            next_probe = now + 0.2
-            try:
-                probe_buf.value = probe(wheel).encode()[:159]
-            except pygame.error:
-                pass
         time.sleep(0.002)
 
 
@@ -297,7 +202,7 @@ def status_line(finder, inp, tele, fresh, wheel_ok, input_fresh, net_err):
             f"G{protocol.gear_name(t['gear'])} trim {t['trim']:+d}us")
 
 
-def render(finder, inp, tele, fresh, wheel_ok, input_fresh, probe_text, net_err):
+def render(finder, inp, tele, fresh, wheel_ok, input_fresh, net_err):
     """Full-screen ANSI HUD for standalone runs."""
     out = ["\033[H"]
 
@@ -309,7 +214,7 @@ def render(finder, inp, tele, fresh, wheel_ok, input_fresh, probe_text, net_err)
     if not input_fresh:
         line("  Wheel not responding (USB re-enumerating?) — car is held at neutral")
     elif not wheel_ok:
-        line("  G29 not connected — plug it in (car is held at neutral)")
+        line("  No wheel ready (car is held at neutral). First time? Run launch.py and do the setup.")
     if net_err:
         line(f"  NETWORK: {net_err}")
     if not finder.locked:
@@ -330,10 +235,6 @@ def render(finder, inp, tele, fresh, wheel_ok, input_fresh, probe_text, net_err)
         line(f"  DRV  {sbar(inp.drive)} {inp.drive * 100:+4.0f}%   esc {sbar(t['escOff'] / 500)} {t['escOff'] / 5:+4.0f}%")
         line(f"  BRK  {ubar(inp.brake)} {inp.brake * 100:4.0f}%   {ubar(t['brake'] / 1000)} {t['brake'] / 10:4.0f}%")
         line(f"  HB   {ubar(inp.hb)} {inp.hb * 100:4.0f}%   {ubar(t['handbrake'] / 1000)} {t['handbrake'] / 10:4.0f}%")
-    line()
-    if wheel_ok:
-        trim_disp = ("<" if inp.trim_l else " ") + ("o" if inp.trim_rst else " ") + (">" if inp.trim_r else " ")
-        line(f"  controls: dpad {trim_disp}   in {probe_text}")
     out.append("\033[J")
     sys.stdout.write("\n".join(out))
     sys.stdout.flush()
@@ -378,16 +279,21 @@ class EventLogger:
             pass
 
 
+def prune_logs(keep=100):
+    """Drop the oldest drive logs so the folder can't grow forever."""
+    try:
+        logs = sorted(f for f in os.listdir(config.LOG_DIR)
+                      if f.startswith("rc_log_") and f.endswith(".csv"))
+        for f in logs[:-keep]:
+            os.remove(os.path.join(config.LOG_DIR, f))
+    except OSError:
+        pass
+
+
 def main():
     os.system("")  # enable ANSI escape handling on Windows terminals
 
-    # launch.py stops us with CTRL_BREAK (CTRL_C can't target one process in a
-    # group). Route it through KeyboardInterrupt so the neutral packet still goes
-    # out and the log still closes.
-    if sys.platform == "win32":
-        def _on_ctrl_break(signum, frame):
-            raise KeyboardInterrupt
-        signal.signal(signal.SIGBREAK, _on_ctrl_break)
+    stop = StopSignal()      # launch.py asking us to finish, or launch.py gone
 
     # Windows' default timer granularity (~15 ms) would jitter the 20 ms send cadence.
     winmm = None
@@ -401,13 +307,13 @@ def main():
 
     # Wheel input lives in its own process (see input_worker for why).
     ctx = multiprocessing.get_context("spawn")
-    shared = ctx.Array("i", 7)
+    shared = ctx.Array("i", 9)
     input_stamp = ctx.Value("d", 0.0)
-    probe_buf = ctx.Array("c", 160)
     events = ctx.Queue()
+    commands = ctx.Queue()
 
     def start_worker():
-        p = ctx.Process(target=input_worker, args=(shared, input_stamp, probe_buf, events),
+        p = ctx.Process(target=input_worker, args=(shared, input_stamp, events, commands),
                         name="wheel-input", daemon=True)
         p.start()
         return p
@@ -417,12 +323,14 @@ def main():
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(("0.0.0.0", 0))
     sock.setblocking(False)
-    fwd = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)   # -> stream server
+    fwd = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)   # <-> stream server
+    fwd.bind(("127.0.0.1", 0))
+    fwd.setblocking(False)
     finder = CarFinder(sock)
+    finder.set_override(settings.load()["car_ip"])
 
     print(f"Looking for the car ('{config.CAR_HOSTNAME}.local' / broadcast on UDP {config.CAR_UDP_PORT})"
           + (f", starting with {config.CAR_IP_OVERRIDE}" if config.CAR_IP_OVERRIDE else ""))
-    print("Trim: d-pad left/right = trim, d-pad down = reset.  Ctrl+C to quit.")
     if not LAUNCHER_MODE:
         time.sleep(1.0)
         sys.stdout.write("\033[2J")
@@ -431,10 +339,10 @@ def main():
     if LOG_ENABLED:
         os.makedirs(config.LOG_DIR, exist_ok=True)
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        prune_logs()
         logger = EventLogger(os.path.join(config.LOG_DIR, f"rc_log_{stamp}.csv"))
-        print(f"Logging to {os.path.relpath(logger.path, config.REPO_ROOT)}")
+        print(f"Logging to {logger.path}")
 
-    inp = Inputs()
     seq = 0
     send_period = 1.0 / config.SEND_HZ
     t0 = time.perf_counter()
@@ -454,25 +362,67 @@ def main():
 
     fields, wheel_ok, input_fresh = NEUTRAL_FIELDS, False, False
     input_ever_fresh = False
+    wheel_info = {"ok": False, "problem": "Starting…", "needsSetup": False, "name": ""}
+    notice = ""
+    # After (re)connecting to the car, hold the throttle at zero until the gas has been
+    # released once: a car that comes back must not take off because a foot is down.
+    gas_hold = True
+    trim_flag, trim_until = 0, 0.0
+    live_until = next_live = 0.0        # the Controls page is open: stream live inputs
+    raw = (0, 0)
+
+    def forward(obj):
+        try:
+            fwd.sendto(json.dumps(obj).encode(), TELE_FORWARD)
+        except OSError:
+            pass
 
     try:
-        while True:
+        while not stop.is_set():
             # Messages from the wheel process.
             while True:
                 try:
                     kind, text = events.get_nowait()
                 except queue.Empty:
                     break
-                if kind == "wheel_init":
-                    print(f"Wheel: {text or 'NOT FOUND — plug in the G29 (car held at neutral)'}", flush=True)
-                elif kind == "hb_init":
-                    print(f"Handbrake: {text or 'not found (optional)'}", flush=True)
-                elif kind == "wheel_lost":
-                    print("G29 disconnected — holding the car at neutral.", flush=True)
-                    log("wheel_lost")
-                elif kind == "wheel_found":
-                    print(f"Wheel connected: {text}", flush=True)
-                    log("wheel_found")
+                if kind == "wheel":
+                    wheel_info, next_status = text, 0.0
+                    if text["ok"]:
+                        print(f"Wheel ready: {text['name']}", flush=True)
+                        log("wheel_found", note=text["name"])
+                    else:
+                        print(f"Wheel: {text['problem']} (car held at neutral)", flush=True)
+                        log("wheel_lost", note=text["problem"])
+                elif kind == "notice":
+                    notice, next_status = text, 0.0
+                elif kind == "setup":
+                    forward(text)
+                elif kind == "action":
+                    forward({"type": "action", "action": text[0], "down": text[1]})
+                elif kind == "saved":
+                    print(f"Controls saved for {text}.", flush=True)
+                    log("controls_saved", note=text)
+
+            # Commands from the cockpit page (via the stream server).
+            while True:
+                try:
+                    data, addr = fwd.recvfrom(8192)
+                    cmd = json.loads(data)
+                except (OSError, ValueError):
+                    break
+                if addr != TELE_FORWARD:
+                    continue
+                if cmd.get("type") == "setup":
+                    commands.put(str(cmd.get("cmd")))
+                elif cmd.get("type") == "settings":
+                    commands.put(cmd["values"])
+                    finder.set_override(cmd["values"].get("car_ip"))
+                elif cmd.get("type") == "live":
+                    live_until = time.perf_counter() + 3
+                elif cmd.get("type") == "trim":
+                    trim_flag = {"left": protocol.FLAG_TRIM_L, "right": protocol.FLAG_TRIM_R,
+                                 "reset": protocol.FLAG_TRIM_RST}.get(cmd.get("dir"), 0)
+                    trim_until = time.perf_counter() + 0.07     # one nudge on the car
 
             if not worker.is_alive():
                 print(f"Wheel input process exited (code {worker.exitcode}); restarting it.", flush=True)
@@ -494,12 +444,18 @@ def main():
             input_fresh = fresh_now
             input_ever_fresh = input_ever_fresh or fresh_now
             if input_fresh:
-                fields, wheel_ok = tuple(snap[:6]), bool(snap[6])
+                fields, wheel_ok, raw = tuple(snap[:6]), bool(snap[6]), snap[7:9]
             else:
-                fields = NEUTRAL_FIELDS
-            inp = Inputs.from_fields(fields)
-
+                fields, raw = NEUTRAL_FIELDS, (0, 0)
             now = time.perf_counter()
+            if gas_hold:
+                if input_fresh and wheel_ok and abs(fields[1]) < 50:
+                    gas_hold = False
+                    next_status = 0.0
+                fields = (fields[0], 0) + tuple(fields[2:])
+            if now < trim_until:
+                fields = tuple(fields[:5]) + (fields[5] | trim_flag,)
+            inp = Inputs(fields)
 
             if finder.locked:
                 if now >= next_send:
@@ -547,6 +503,7 @@ def main():
                     continue
                 if not finder.locked:
                     finder.lock(addr[0])
+                    gas_hold = True
                     last_tele_time = now
                     next_send = now
                     print(f"Found the car at {finder.ip} (via {finder.via}).", flush=True)
@@ -557,6 +514,8 @@ def main():
                     fwd.sendto(data, TELE_FORWARD)
                 except OSError:
                     pass
+                if now - last_tele_time > GAS_HOLD_GAP_S:
+                    gas_hold = True
                 tele, last_tele_time = t, now
 
                 if logger:
@@ -610,14 +569,18 @@ def main():
                               "failsafe" if fresh and tele else
                               "connecting" if finder.locked else "searching"),
                     "ip": finder.ip, "via": finder.via,
-                    "wheel": wheel_ok and input_fresh,
+                    "wheel": wheel_ok and input_fresh, "wheelInfo": wheel_info,
+                    "wheelStuck": input_ever_fresh and not input_fresh,
+                    "notice": "Lift off the gas to continue" if gas_hold and wheel_ok and input_fresh else notice,
+                    "gear": inp.gear,
                     "netError": net_err,
                     "search": None if finder.locked else finder.describe_search(),
                 }
-                try:
-                    fwd.sendto(json.dumps(status).encode(), TELE_FORWARD)
-                except OSError:
-                    pass
+                forward(status)
+
+            if now < live_until and now >= next_live:
+                next_live = now + 0.05
+                forward({"type": "live", "steer": raw[0], "gas": raw[1], "out": list(fields)})
 
             if LAUNCHER_MODE:
                 driving = finder.locked and fresh and wheel_ok and input_fresh and not net_err
@@ -627,13 +590,14 @@ def main():
                     print(status_line(finder, inp, tele, fresh, wheel_ok, input_fresh, net_err),
                           flush=True)
             elif now >= next_draw:
-                render(finder, inp, tele, fresh, wheel_ok, input_fresh,
-                       probe_buf.value.decode(errors="replace"), net_err)
+                render(finder, inp, tele, fresh, wheel_ok, input_fresh, net_err)
                 next_draw = now + 1.0 / REFRESH_HZ
 
             time.sleep(0.001)
     except KeyboardInterrupt:
-        print("\nStopping. Sending neutral packet.", flush=True)
+        pass
+    finally:
+        print("Stopping. Sending neutral.", flush=True)
         if finder.ip:
             for _ in range(3):
                 try:
@@ -641,7 +605,6 @@ def main():
                 except OSError:
                     pass
                 seq += 1
-    finally:
         if worker.is_alive():
             worker.terminate()
             worker.join(1.0)
@@ -651,7 +614,7 @@ def main():
         if logger is not None:
             log("stop")
             logger.close()
-            print(f"Log saved: {os.path.relpath(logger.path, config.REPO_ROOT)}")
+            print(f"Log saved: {logger.path}")
         if winmm is not None:
             try:
                 winmm.timeEndPeriod(1)

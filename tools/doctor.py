@@ -1,6 +1,6 @@
 """
-Network doctor: checks everything between the laptop, the car and the phone, and
-says what to fix. Run it when something doesn't connect:
+Problem finder: checks everything between the laptop, the car, the phone and the wheel,
+and says what to fix. In the app: Settings > Connection > Find the problem. Or:
 
     python launch.py --doctor        (or: python tools/doctor.py)
 
@@ -10,15 +10,14 @@ it changes nothing.
 
 import json
 import os
-import socket
-import ssl
 import subprocess
 import sys
+import time
 import urllib.request
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
-from rccar import config, discovery, mdns, netinfo, protocol  # noqa: E402
+from rccar import config, controls, discovery, mdns, netinfo, protocol  # noqa: E402
 
 problems = []
 
@@ -63,12 +62,22 @@ def network_profiles():
             for r in rows}
 
 
+def app_status():
+    """What the running app knows, or None if it isn't running."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{config.LOCAL_PORT}/api/status", timeout=3) as r:
+            return json.load(r)
+    except (OSError, ValueError):
+        return None
+
+
 def main():
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
-    print("FPV RC car — network doctor")
+    print("RC car: checking everything")
+    app = app_status()
 
     head("Laptop network interfaces")
     ifaces = netinfo.interfaces(max_age=0)
@@ -85,13 +94,23 @@ def main():
 
     head("Car")
     cached = discovery.load_cached_ip()
-    info(f"last known IP: {cached or 'none yet'}")
+    info(f"last known address: {cached or 'none yet'}")
     via_mdns = mdns.resolve_host(config.CAR_HOSTNAME, timeout=2.0)
     info(f"mDNS {config.CAR_HOSTNAME}.local: {', '.join(via_mdns) or 'no answer'}")
-    ip, via, tele = discovery.find_car(timeout=8)
+    car = (app or {}).get("car") or {}
+    if car.get("ip"):
+        # The app is talking to it right now. A second controller sending probes could
+        # disturb the drive, so just report what the app sees.
+        ip, via, tele = car["ip"], car.get("via"), None
+        info(f"the app is connected to it: {car.get('state')}")
+    else:
+        ip, via, tele = discovery.find_car(timeout=8)
     if not ip:
         warn("The car did not answer (tried last-known IP, mDNS, OS resolver, broadcast).",
-             "Is the car powered and its OLED showing an IP? Is the laptop on the same WiFi as the car?")
+             "Switch the car off and on, and wait 20 seconds. Its little screen should show an address"
+             + (f" starting with {lans[0].ip.rsplit('.', 1)[0]}." if lans else ".")
+             + " If it shows a different one, it joined another WiFi (it tries the hotspot before home):"
+             " turn that hotspot off and restart the car. Dark screen or restarting = car battery/power.")
     else:
         ok(f"car answered at {ip} (found via {via})")
         iface = netinfo.iface_for(ip)
@@ -129,43 +148,34 @@ def main():
     else:
         warn("no LAN address for the phone to reach", "Connect the laptop to the car's WiFi.")
 
-    head("Laptop server")
-    s = socket.socket()
-    s.settimeout(0.5)
-    running = s.connect_ex(("127.0.0.1", config.HTTPS_PORT)) == 0
-    s.close()
-    if not running:
-        info(f"not running (port {config.HTTPS_PORT} free) — start it with: python launch.py")
+    head("App")
+    if app is None:
+        info("not running: start it with the RC Car icon")
     else:
-        try:
-            ctx = ssl.create_default_context()
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
-            with urllib.request.urlopen(f"https://127.0.0.1:{config.HTTPS_PORT}/api/status",
-                                        context=ctx, timeout=3) as r:
-                st = json.load(r)
-            ok("stream server is running")
-            info(f"phone connected: {'yes (' + str(st.get('phoneAddr')) + ')' if st.get('phone') else 'no'}")
-            car = st.get("car")
-            info(f"wheel reader: {'running, car ' + car['state'] if car else 'not running'}")
-        except Exception as e:
-            warn(f"something is on port {config.HTTPS_PORT} but it isn't our server ({e})",
-                 "Close the other program, or set RC_HTTPS_PORT.")
+        ok("running")
+        info(f"phone connected: {'yes (' + str(app.get('phoneAddr')) + ')' if app.get('phone') else 'no'}")
+        if not app.get("phone"):
+            warn("the phone isn't connected", "On the phone in the car: join the same WiFi, scan the code, "
+                                              "tap Start streaming.")
 
     head("Wheel")
     try:
-        os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
-        import pygame
-        pygame.joystick.init()
-        names = [pygame.joystick.Joystick(i).get_name() for i in range(pygame.joystick.get_count())]
-        if any("driving force" in n.lower() for n in names):
-            ok("G29 connected")
+        from rccar.devices import open_devices
+        src = open_devices()
+        for _ in range(20):
+            src.poll()
+            time.sleep(0.02)
+        for d in src.devs.values():
+            info(f"{d.name}: {len(d.axes)} axes, {len(d.buttons)} buttons")
+        profile, problem, setup = controls.choose_profile(src.devs, controls.load_profiles())
+        if profile:
+            ok(f"ready: {profile['name']}")
+        elif setup:
+            warn(problem, "Open Settings > Controls and run the guided setup.")
         else:
-            warn("G29 not detected", "Plug in the wheel (USB) and make sure Logitech G HUB sees it.")
-        for n in names:
-            info(n)
+            warn(problem, "Turn the wheel on, check its USB and pedal cables, and make sure it's in PC mode.")
     except Exception as e:
-        info(f"(couldn't check: {e})")
+        warn(f"couldn't read controllers: {e}", "Restart the laptop.")
 
     head("Summary")
     if problems:
