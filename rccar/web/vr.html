@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>RC Car — VR Cockpit</title>
+<style>
+  :root { --amber:#f2cc0c; --cyan:#38d0ff; --danger:#ff3b30;
+    --mono:ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; min-height:100%; background:#05080a; color:#eaf2f6; font-family:var(--mono); }
+  main { max-width:900px; margin:0 auto; padding:24px 16px; display:grid; gap:16px; }
+  h1 { margin:0; font-size:22px; } h1 b { color:var(--amber); }
+  #v { width:100%; max-height:50vh; background:#000; border-radius:12px; object-fit:contain; }
+  .row { display:flex; gap:12px; flex-wrap:wrap; }
+  button { font:600 18px var(--mono); padding:16px 26px; border-radius:12px; border:1px solid #2b3a42;
+    background:#0f1a20; color:#eaf2f6; cursor:pointer; }
+  button:disabled { opacity:.35; cursor:default; }
+  button.primary { background:var(--cyan); color:#05080a; border-color:var(--cyan); }
+  .st { font-size:14px; color:#9fb2bd; line-height:1.7; }
+  .st b { color:#eaf2f6; font-weight:600; }
+  .help { font-size:13px; color:#8da0ab; line-height:1.7; }
+  canvas#gl { display:none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>RC Car — <b>VR cockpit</b></h1>
+  <video id="v" autoplay playsinline muted></video>
+  <div class="row">
+    <button id="enterVr" class="primary" disabled>Enter VR</button>
+    <button id="enterAr" disabled>Enter passthrough</button>
+  </div>
+  <div class="st">
+    video: <b id="vst">waiting for the phone</b><br>
+    car: <b id="cst">—</b><br>
+    xr: <b id="xst">checking…</b>
+  </div>
+  <div class="help">
+    In the headset: <b>A / X</b> recenter the screen where you're looking ·
+    <b>B / Y</b> rotate the picture 180° · <b>right stick ↑↓</b> screen size ·
+    <b>left stick ↑↓</b> screen distance.<br>
+    Drive with the wheel as usual. Opening this page takes the video from the laptop
+    cockpit; reload the cockpit to take it back.
+  </div>
+  <canvas id="gl"></canvas>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const v = $("v");
+
+// ---------------------------------------------------------------- state
+let ws, pc, pendingIce = [];
+let tele = null, lastTele = 0, videoTxt = "waiting for the phone";
+let lastFrames = 0, frozenSince = 0, lastRestartAt = 0;
+let vAngleDeg = 55;           // vertical field of view the screen covers
+let radius = 2.2;             // metres to the curved screen
+let rot180 = false;
+try { vAngleDeg = +localStorage.getItem("vr.size") || vAngleDeg;
+      radius = +localStorage.getItem("vr.dist") || radius;
+      rot180 = localStorage.getItem("vr.rot") === "1"; } catch (e) {}
+let hudDirty = true;
+
+function setVideo(t) { videoTxt = t; $("vst").textContent = t; hudDirty = true; }
+function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+function diag(msg) { send({ type:"diag", msg:"[vr] " + msg }); }
+
+// ---------------------------------------------------------------- signaling (same as the cockpit)
+function connect() {
+  ws = new WebSocket(`wss://${location.host}/ws`);
+  ws.onopen = () => ws.send(JSON.stringify({ type:"hello", role:"viewer" }));
+  ws.onclose = () => { setVideo("laptop server not running"); setTimeout(connect, 1000); };
+  ws.onmessage = async (ev) => {
+    const d = JSON.parse(ev.data);
+    if (d.type === "offer") await answer(d.sdp);
+    else if (d.type === "ice") {
+      if (pc && pc.remoteDescription) { try { await pc.addIceCandidate(d.candidate); } catch (e) {} }
+      else pendingIce.push(d.candidate);
+    } else if (d.type === "telemetry") { tele = d; lastTele = performance.now(); hudDirty = true; }
+    else if (d.type === "status") {
+      const c = d.car;
+      $("cst").textContent = !c ? "wheel reader not running" : c.state + (c.ip ? " at " + c.ip : "");
+      if (!d.phone && !(pc && pc.connectionState === "connected")) setVideo("waiting for the phone");
+    }
+  };
+}
+
+function requestRestart(reason) {
+  if (performance.now() - lastRestartAt < 4000) return;
+  lastRestartAt = performance.now();
+  diag("video restart: " + reason);
+  send({ type:"restart" });
+}
+
+async function answer(offer) {
+  if (pc) pc.close();
+  pendingIce = []; lastFrames = 0; frozenSince = 0;
+  setVideo("connecting…");
+  pc = new RTCPeerConnection({ iceServers: [] });
+  const thisPc = pc;
+  pc.onicecandidate = (e) => { if (e.candidate) send({ type:"ice", candidate:e.candidate }); };
+  pc.ontrack = (e) => {
+    v.srcObject = e.streams[0] || new MediaStream([e.track]);
+    try { e.receiver.playoutDelayHint = 0; } catch (err) {}
+    v.play().catch(() => {});
+  };
+  pc.onconnectionstatechange = () => {
+    if (pc !== thisPc) return;
+    diag("video connection: " + pc.connectionState);
+    if (pc.connectionState === "failed") { setVideo("connection failed — retrying"); requestRestart("failed"); }
+  };
+  await pc.setRemoteDescription(offer);
+  for (const c of pendingIce) { try { await pc.addIceCandidate(c); } catch (e) {} }
+  pendingIce = [];
+  await pc.setLocalDescription(await pc.createAnswer());
+  send({ type:"answer", sdp:pc.localDescription });
+}
+
+setInterval(async () => {
+  if (!pc || pc.connectionState !== "connected") return;
+  let inb = null;
+  try { (await pc.getStats()).forEach((r) => { if (r.type === "inbound-rtp" && r.kind === "video") inb = r; }); }
+  catch (e) { return; }
+  if (!inb) return;
+  const frames = inb.framesDecoded || 0;
+  if (frames > lastFrames) {
+    frozenSince = 0;
+    setVideo(`${Math.round(inb.framesPerSecond || 0)} fps · ${inb.frameWidth}×${inb.frameHeight}`);
+  } else {
+    if (!frozenSince) frozenSince = performance.now();
+    if (performance.now() - frozenSince > 5000) { setVideo("frozen — reconnecting"); requestRestart("no frames for 5 s"); }
+  }
+  lastFrames = frames;
+}, 1000);
+
+// ---------------------------------------------------------------- WebGL
+const canvas = $("gl");
+const gl = canvas.getContext("webgl2", { xrCompatible:true, alpha:true })
+        || canvas.getContext("webgl", { xrCompatible:true, alpha:true });
+
+const VS = `attribute vec3 p; attribute vec2 uv; uniform mat4 P, V, M; varying vec2 t;
+  void main(){ t = uv; gl_Position = P * V * M * vec4(p, 1.0); }`;
+const FS = `precision mediump float; varying vec2 t; uniform sampler2D tex; uniform float a;
+  void main(){ vec4 c = texture2D(tex, t); gl_FragColor = vec4(c.rgb, c.a * a); }`;
+
+function shader(type, src) {
+  const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, shader(gl.VERTEX_SHADER, VS));
+gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog);
+const loc = { p: gl.getAttribLocation(prog, "p"), uv: gl.getAttribLocation(prog, "uv"),
+  P: gl.getUniformLocation(prog, "P"), V: gl.getUniformLocation(prog, "V"),
+  M: gl.getUniformLocation(prog, "M"), a: gl.getUniformLocation(prog, "a") };
+
+function makeTex() {
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0,0,0,255]));
+  return t;
+}
+const videoTex = makeTex(), hudTex = makeTex();
+
+// Interleaved [x,y,z,u,v] triangle strip buffers
+const screenBuf = gl.createBuffer(), hudBuf = gl.createBuffer();
+let screenVerts = 0, screenKey = "";
+
+function buildScreen() {
+  const aspect = (v.videoWidth && v.videoHeight) ? v.videoWidth / v.videoHeight : 16 / 9;
+  const key = `${aspect.toFixed(3)}|${vAngleDeg}|${radius}|${rot180}`;
+  if (key === screenKey) return;
+  screenKey = key;
+  const H = 2 * radius * Math.tan(vAngleDeg * Math.PI / 360);
+  const arc = Math.min(H * aspect / radius, Math.PI * 1.2);   // radians around you
+  const N = 64, d = [];
+  for (let i = 0; i <= N; i++) {
+    const f = i / N, ang = -arc / 2 + arc * f;
+    const x = radius * Math.sin(ang), z = -radius * Math.cos(ang);
+    const u = rot180 ? 1 - f : f;
+    d.push(x, -H / 2, z, u, rot180 ? 1 : 0,   x, H / 2, z, u, rot180 ? 0 : 1);
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, screenBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(d), gl.STATIC_DRAW);
+  screenVerts = (N + 1) * 2;
+
+  // HUD: a dashboard strip below the screen, tilted up toward you
+  const w = 0.9, h = w / 4, cy = -H / 2 - 0.05 - h / 2, cz = -Math.min(radius * 0.7, 1.4), tilt = 0.5;
+  const dy = h / 2 * Math.cos(tilt), dz = h / 2 * Math.sin(tilt);
+  gl.bindBuffer(gl.ARRAY_BUFFER, hudBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+    -w/2, cy - dy, cz + dz, 0, 0,   -w/2, cy + dy, cz - dz, 0, 1,
+     w/2, cy - dy, cz + dz, 1, 0,    w/2, cy + dy, cz - dz, 1, 1]), gl.STATIC_DRAW);
+}
+
+// HUD texture: 2D canvas, redrawn only when telemetry/video status changes
+const hudC = document.createElement("canvas"); hudC.width = 1024; hudC.height = 256;
+const hx = hudC.getContext("2d");
+function drawHud() {
+  hx.clearRect(0, 0, 1024, 256);
+  hx.fillStyle = "rgba(7,11,14,0.72)";
+  hx.beginPath(); hx.roundRect(4, 4, 1016, 248, 28); hx.fill();
+  const live = tele && performance.now() - lastTele < 600;
+  const g = !tele ? "–" : tele.gear === 0 ? "N" : tele.gear === 6 ? "R" : tele.gear === 7 ? "r2" : String(tele.gear);
+  const rev = tele && (tele.gear === 6 || tele.gear === 7);
+  hx.font = "bold 150px Consolas, monospace"; hx.textBaseline = "middle"; hx.textAlign = "center";
+  hx.fillStyle = rev ? "#ff3b30" : "#f2cc0c"; hx.fillText(g, 120, 136);
+  hx.textAlign = "left"; hx.font = "34px Consolas, monospace";
+  hx.fillStyle = live && tele.link ? "#38d0ff" : "#ff3b30";
+  hx.fillText(!tele ? "no telemetry" : !live ? "telemetry stale" : tele.link ? `link live · ${tele.rssi} dBm` : "NO SIGNAL", 250, 58);
+  hx.fillStyle = "#9fb2bd"; hx.font = "28px Consolas, monospace";
+  hx.fillText("video " + videoTxt, 250, 104);
+  const bar = (y, label, val, centered, color) => {
+    hx.fillStyle = "#9fb2bd"; hx.fillText(label, 250, y + 12);
+    hx.fillStyle = "rgba(255,255,255,0.1)"; hx.fillRect(330, y, 640, 24);
+    hx.fillStyle = color;
+    const x = Math.max(centered ? -1 : 0, Math.min(1, val));
+    if (centered) hx.fillRect(x >= 0 ? 650 : 650 + x * 320, y, Math.abs(x) * 320, 24);
+    else hx.fillRect(330, y, x * 640, 24);
+  };
+  if (tele) {
+    bar(146, "STR", tele.steer / 1000, true, "#38d0ff");
+    bar(184, "THR", tele.escOff / 500, true, "#f2cc0c");
+    bar(222, "BRK", tele.brake / 1000, false, "#ff3b30");
+  }
+  gl.bindTexture(gl.TEXTURE_2D, hudTex);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, hudC);
+  hudDirty = false;
+}
+setInterval(() => { if (tele && performance.now() - lastTele > 600) hudDirty = true; }, 500);
+
+// Upload a video frame only when the decoder produced a new one
+let videoDirty = false;
+function onVideoFrame() { videoDirty = true; v.requestVideoFrameCallback(onVideoFrame); }
+if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(onVideoFrame);
+
+function drawStrip(buf, count, tex, alpha) {
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.enableVertexAttribArray(loc.p); gl.vertexAttribPointer(loc.p, 3, gl.FLOAT, false, 20, 0);
+  gl.enableVertexAttribArray(loc.uv); gl.vertexAttribPointer(loc.uv, 2, gl.FLOAT, false, 20, 12);
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.uniform1f(loc.a, alpha);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, count);
+}
+
+// ---------------------------------------------------------------- XR
+// Model matrix: the screen sits where you were looking when you last recentered.
+let model = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+let needRecenter = true, prevButtons = {}, session = null, refSpace = null;
+
+function recenter(pose) {
+  const q = pose.transform.orientation, p = pose.transform.position;
+  const yaw = Math.atan2(2 * (q.x * q.z + q.w * q.y), 1 - 2 * (q.x * q.x + q.y * q.y));
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  model = new Float32Array([c,0,-s,0, 0,1,0,0, s,0,c,0, p.x,p.y,p.z,1]);
+}
+
+function handleInput(pose, dt) {
+  for (const src of session.inputSources) {
+    const gp = src.gamepad; if (!gp) continue;
+    const h = src.handedness;
+    const pressed = (i) => gp.buttons[i] && gp.buttons[i].pressed;
+    const edge = (i) => { const k = h + i, now = pressed(i), was = prevButtons[k]; prevButtons[k] = now; return now && !was; };
+    if (edge(4)) needRecenter = true;                                          // A / X
+    if (edge(5)) { rot180 = !rot180; save("vr.rot", rot180 ? "1" : "0"); }      // B / Y
+    const y = gp.axes[3] || 0;
+    if (Math.abs(y) > 0.2) {
+      if (h === "right") { vAngleDeg = Math.max(25, Math.min(110, vAngleDeg - y * 40 * dt)); save("vr.size", vAngleDeg); }
+      else { radius = Math.max(0.8, Math.min(6, radius - y * 1.5 * dt)); save("vr.dist", radius); }
+    }
+  }
+  if (needRecenter && pose) { recenter(pose); needRecenter = false; }
+}
+function save(k, val) { try { localStorage.setItem(k, String(val)); } catch (e) {} }
+
+let lastT = 0;
+function onXRFrame(t, frame) {
+  session.requestAnimationFrame(onXRFrame);
+  const dt = lastT ? Math.min(0.1, (t - lastT) / 1000) : 0; lastT = t;
+  const pose = frame.getViewerPose(refSpace);
+  handleInput(pose, dt);
+  if (!pose) return;
+
+  buildScreen();
+  if ((videoDirty || !v.requestVideoFrameCallback) && v.readyState >= 2) {
+    gl.bindTexture(gl.TEXTURE_2D, videoTex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v);
+    videoDirty = false;
+  }
+  if (hudDirty) drawHud();
+
+  const layer = session.renderState.baseLayer;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+  const passthrough = session.environmentBlendMode !== "opaque";
+  gl.clearColor(0.02, 0.03, 0.04, passthrough ? 0 : 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.useProgram(prog);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.uniformMatrix4fv(loc.M, false, model);
+  for (const view of pose.views) {
+    const vp = layer.getViewport(view);
+    gl.viewport(vp.x, vp.y, vp.width, vp.height);
+    gl.uniformMatrix4fv(loc.P, false, view.projectionMatrix);
+    gl.uniformMatrix4fv(loc.V, false, view.transform.inverse.matrix);
+    drawStrip(screenBuf, screenVerts, videoTex, 1);
+    drawStrip(hudBuf, 4, hudTex, 1);
+  }
+}
+
+async function enter(mode) {
+  try {
+    session = await navigator.xr.requestSession(mode, { optionalFeatures: ["local-floor"] });
+  } catch (e) { $("xst").textContent = "couldn't start " + mode + ": " + e.message; return; }
+  v.play().catch(() => {});
+  await gl.makeXRCompatible();
+  session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
+  refSpace = await session.requestReferenceSpace("local");
+  needRecenter = true; screenKey = ""; hudDirty = true; lastT = 0;
+  session.addEventListener("end", () => { session = null; $("xst").textContent = "ready"; });
+  $("xst").textContent = "in " + mode;
+  diag("entered " + mode);
+  session.requestAnimationFrame(onXRFrame);
+}
+
+(async () => {
+  if (!navigator.xr) { $("xst").textContent = "no WebXR in this browser (open this page on the Quest)"; return; }
+  const vr = await navigator.xr.isSessionSupported("immersive-vr").catch(() => false);
+  const ar = await navigator.xr.isSessionSupported("immersive-ar").catch(() => false);
+  $("enterVr").disabled = !vr; $("enterAr").disabled = !ar;
+  $("xst").textContent = vr || ar ? "ready" : "no immersive mode supported here";
+})();
+$("enterVr").onclick = () => enter("immersive-vr");
+$("enterAr").onclick = () => enter("immersive-ar");
+
+connect();
+</script>
+</body>
+</html>

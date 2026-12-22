@@ -3,6 +3,7 @@ Stream server: HTTPS pages + WebRTC signaling + telemetry fan-out.
 
   https://localhost:8443/        laptop cockpit (video + HUD), shows a QR code for the phone
   https://<laptop>:8443/phone    phone camera page (scan the QR code)
+  https://<laptop>:8443/vr       Quest / WebXR cockpit (takes the video from the laptop page)
   /ws                            WebSocket: signaling relay, telemetry, status
   /ca.crt                        local CA — install on the phone once to silence cert warnings
 
@@ -99,6 +100,7 @@ def print_phone_banner(urls):
         return
     best, label = urls[0]
     print(f"  Phone camera -> {best}   ({label})", flush=True)
+    print(f"  Quest / VR   -> {best[:-len('/phone')]}/vr", flush=True)
     for u, lbl in urls[1:]:
         print(f"                  {u}   ({lbl})", flush=True)
     buf = io.StringIO()
@@ -124,6 +126,10 @@ async def index(request):
 
 async def phone(request):
     return _no_cache(web.FileResponse(os.path.join(config.WEB_DIR, "phone.html")))
+
+
+async def vr(request):
+    return _no_cache(web.FileResponse(os.path.join(config.WEB_DIR, "vr.html")))
 
 
 async def ca_cert(request):
@@ -183,7 +189,9 @@ async def ws_handler(request):
                     print(f"[video] {role} -> {target}: {t}" + ("" if ok else " (nobody there!)"),
                           flush=True)
                 await hub.send_to(target, data)
-            elif t == "restart" and role == "viewer":
+            elif t == "restart" and hub.roles.get("viewer") is ws:
+                # Only the current viewer: a cockpit that was replaced (e.g. by the
+                # headset) sees frozen video and would otherwise keep stealing it back.
                 print("[video] cockpit asked for a fresh video connection", flush=True)
                 await hub.send_to("phone", {"type": "start"})
             elif t == "diag":
@@ -247,6 +255,7 @@ async def main():
     app = web.Application()
     app.router.add_get("/", index)
     app.router.add_get("/phone", phone)
+    app.router.add_get("/vr", vr)
     app.router.add_get("/ws", ws_handler)
     app.router.add_get("/ca.crt", ca_cert)
     app.router.add_get("/api/status", api_status)
