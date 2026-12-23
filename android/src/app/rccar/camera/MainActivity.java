@@ -142,7 +142,7 @@ public class MainActivity extends Activity {
     private void waiting() {
         if (wifiOn())
             show("Looking for your laptop…",
-                    "Open RC Car on the laptop, and connect this phone to the same WiFi.", null, null);
+                    "Open RC Car on the laptop. This phone can be on your home WiFi or on the laptop's hotspot.", null, null);
         else show("WiFi is off", "The camera needs WiFi to reach your laptop.", "Turn on WiFi",
                 () -> startActivity(new Intent(android.provider.Settings.Panel.ACTION_WIFI)));
     }

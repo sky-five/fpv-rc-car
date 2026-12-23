@@ -476,10 +476,12 @@ async def _watch_network(ssl_ctx):
 
 
 async def _keep_hotspot():
-    """Settings > Connection > hotspot: on at start, and again if Windows switched it off."""
+    """Settings > Connection > hotspot: on at start, and again if Windows switched it off.
+    The car and the phone may each be on the home WiFi or on the hotspot, so as long as either
+    is missing the hotspot has to be there for it."""
     while True:
         car = hub.car or {}
-        if hub.values["hotspot"] and car.get("state") != "live":
+        if hub.values["hotspot"] and (car.get("state") != "live" or not hub.roles["phone"]):
             was = hub.hotspot
             hub.hotspot = await asyncio.to_thread(hotspot.ensure_on)
             if hub.hotspot != was:

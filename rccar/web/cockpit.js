@@ -162,11 +162,11 @@ function checks() {
     : c.state === "live" ? ["ok", `Connected${tele && tele.rssi > -72 ? "" : ", weak signal"}${carPower()}`]
     : c.state === "failsafe" ? ["wait", "Found it, connecting…"]
     : status.hotspot ? ["bad", status.hotspot]
-    : ["wait", net ? "Looking for it. Switch the car on and wait 30 seconds. If its little screen stays on “Looking for WiFi”, it can't find its WiFi: turn on the WiFi or hotspot it knows."
+    : ["wait", net ? "Looking for it. Switch the car on and wait 30 seconds. If its little screen stays on “WAIT”, it can't find a WiFi it knows. Your home WiFi and this laptop's hotspot both work."
                    : "This laptop isn't on a network. Join your home WiFi."];
   const i = status && status.phone && phoneInfo;
   const phone = status && status.phone ? ["ok", i ? `Connected, battery ${i.battery}%${i.charging ? ", charging" : ""}${phoneTrouble() ? ". " + phoneTrouble() : ""}` : "Connected"]
-    : ["wait", "Open RC Car Camera on the phone in the car. It must be on the same WiFi."];
+    : ["wait", "Open RC Car Camera on the phone in the car, with its WiFi on. Your home WiFi and this laptop's hotspot both work."];
   const video = videoPlaying ? ["ok", videoText] : ["wait", status && status.phone ? videoText || "Starting…" : "Waiting for the phone"];
   return [["Wheel and pedals", ...wheel], ["Car", ...car], ["Phone camera", ...phone], ["Video", ...video]];
 }
