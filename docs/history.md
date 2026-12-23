@@ -74,6 +74,10 @@
     off too. The chip guesses a sending speed and learns too slowly from ten small messages a second. 3.0.8 always
     sends at 6 Mbit/s (`steadyRate` in `net.h`, bundling switched off through `build_opt.h`), and when the laptop
     can't hear it, it restarts its radio after 2 s instead of 30 (`quiet.h`).
+    The hotspot's own numbers agreed: it heard the car at 72 Mbit/s, the fastest speed, among 25 other networks.
+    Bundling is off in both directions: commands used to get stuck and then arrive 152 at once.
+  - The wheel shook at every half-second gap, parked or not: 80 times in 50 minutes. Now only when the
+    connection goes while the car is moving, and at most every 15 s. The dashboard shows how late the picture is.
   - Zoom happens on the laptop now (the phone's browser part doesn't offer it). Guide lines come from real
     measurements, and the phone's gyro learns the car's turning circle. Road feel, gear kick and crash jolt in the wheel,
     soft chimes, horn sounds, a view that glides, and a white phone screen as reversing light.

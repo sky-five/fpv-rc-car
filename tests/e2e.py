@@ -139,6 +139,7 @@ async def browser(session, tmp, port, url, *flags):
                 t = next(t for t in await r.json() if t["type"] == "page" and url.split("://")[1] in t["url"])
                 page = Page(await session.ws_connect(t["webSocketDebuggerUrl"], max_msg_size=0))
                 await page.cmd("Runtime.enable")
+                await page.cmd("Emulation.setFocusEmulationEnabled", enabled=True)
                 return p, page
         except (aiohttp.ClientError, StopIteration):
             await asyncio.sleep(0.15)
@@ -235,6 +236,7 @@ async def main(shots):
                 await asyncio.sleep(0.2); await wheel.pad(0, -1); await ui.until("menuAt===2", "D-pad moves in the menu")
                 await wheel.pad(1, 0); await ui.until("S.reverse_slow===40 && tele.trim===0", "changes a value, and doesn't trim"); await shot("9-menu")
                 await wheel.pad(-1, 0); await wheel.press(24); await ui.until("!menuOpen", "menu closes")
+                await ui.cmd("Page.bringToFront"); await ui.until("!document.hidden", "the window is in front")      # Edge likes to open a tab of its own
                 await wheel.axis(2, 1); await ui.until("look.x===-1 && Math.abs(v.getBoundingClientRect().left)<2 && v.getBoundingClientRect().right>innerWidth*1.45", "thumb stick looks left, up to the picture's edge"); await wheel.axis(2, 0)
                 await ui.until("eyes.x===0 && Math.abs(v.getBoundingClientRect().left)<1", "and glides back without zoom");
                 await ui.js("look={x:0,y:0}; Object.defineProperty(v,'videoWidth',{value:720,configurable:true}); Object.defineProperty(v,'videoHeight',{value:1280,configurable:true}); placeVideo(); window.w0=v.getBoundingClientRect().width; emit('look',{x:0,y:1})")

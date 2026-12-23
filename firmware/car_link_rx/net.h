@@ -62,6 +62,7 @@ extern "C" esp_err_t esp_wifi_init(const wifi_init_config_t* config);
 extern "C" esp_err_t car_wifi_init(const wifi_init_config_t* config) {
   wifi_init_config_t c = *config;
   c.ampdu_tx_enable = 0;
+  c.ampdu_rx_enable = 0;               // with it, one lost message held back all the next: 26 in one second, then 152 at once
   return esp_wifi_init(&c);
 }
 static void steadyRate() { netRate = esp_wifi_internal_set_fix_rate(WIFI_IF_STA, true, WIFI_PHY_RATE_6M) == ESP_OK ? 6 : 0; }

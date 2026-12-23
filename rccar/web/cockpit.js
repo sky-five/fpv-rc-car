@@ -59,6 +59,7 @@ function bye(restart) {
 // ---------------------------------------------------------------- video (WebRTC)
 let pc, pendingIce = [], restartTimer = null, lastRestartAt = -9999;
 let lastFrames = 0, frozenSince = 0, lastBytes = 0, lastStatsAt = 0;
+let lastWait = 0, lastOut = 0, lastWork = 0, slow = 0;        // how late the picture is
 
 function requestRestart(reason, delay) {
   if (restartTimer) return;
@@ -99,15 +100,23 @@ function setVideo(playing, text) { videoPlaying = playing; videoText = text; ref
 
 setInterval(async () => {          // "connected" isn't enough: frames must keep arriving
   if (!pc || pc.connectionState !== "connected") return;
-  let r = null;
-  try { (await pc.getStats()).forEach((x) => { if (x.type === "inbound-rtp" && x.kind === "video") r = x; }); } catch (e) { return; }
+  let r = null, trip = 0;
+  try { (await pc.getStats()).forEach((x) => {
+    if (x.type === "inbound-rtp" && x.kind === "video") r = x;
+    else if (x.type === "candidate-pair" && x.nominated && x.currentRoundTripTime) trip = x.currentRoundTripTime * 500;      // one way, ms
+  }); } catch (e) { return; }
   r = r || { bytesReceived:0 };                 // connected but nothing sent yet counts as frozen
   const now = performance.now(), frames = r.framesDecoded || 0;
   const mbps = lastStatsAt ? (r.bytesReceived - lastBytes) * 8 / (now - lastStatsAt) / 1000 : 0;
   lastBytes = r.bytesReceived; lastStatsAt = now;
   if (frames > lastFrames) {
     frozenSince = 0;
-    setVideo(true, `${Math.round(r.framesPerSecond || 0)} fps · ${mbps.toFixed(1)} Mbps · ${r.frameHeight || "?"}p`);
+    const wait = r.jitterBufferDelay || 0, out = r.jitterBufferEmittedCount || 0, work = r.totalDecodeTime || 0;
+    const late = Math.round(trip + 1000 * (wait - lastWait) / Math.max(1, out - lastOut) + 1000 * (work - lastWork) / (frames - lastFrames));
+    lastWait = wait; lastOut = out; lastWork = work;
+    setVideo(true, `${Math.round(r.framesPerSecond || 0)} fps · ${mbps.toFixed(1)} Mbps · ${r.frameHeight || "?"}p · ${late} ms`);
+    slow = late > 200 ? slow + 1 : 0;                                          // for the log: when, and why
+    if (slow === 3 || slow && slow % 30 === 0) send({ type:"diag", msg:`video is ${late} ms late (network ${Math.round(trip)} ms), ${videoText}` });
   } else {
     frozenSince = frozenSince || now;
     if (now - frozenSince > 5000) { setVideo(false, frames ? "Picture froze. Reconnecting…" : "The phone isn't sending a picture. Check its screen is on."); requestRestart("no frames for 5 s", 0); }

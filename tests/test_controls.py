@@ -549,6 +549,24 @@ class TurningCircle(unittest.TestCase):
         self.assertIsNone(self.drive(1.1, 1.0, 1.5, 40, gear=0), "parked, or carried around by hand")
 
 
+class LossWarningTests(unittest.TestCase):
+    def test_only_while_driving_and_not_over_and_over(self):
+        from rccar.wheel_feel import LossWarning
+        w = LossWarning(); shakes = []
+        def go(start, seconds, live, power):
+            for i in range(round(seconds * 50)):
+                if w.step(start + i / 50, live, power):
+                    shakes.append(start + i / 50)
+        go(0, 5, False, 0); go(5, 5, True, 0)
+        for k in range(20):                                    # parked, connection comes and goes
+            go(10 + k * 2, 1, False, 0); go(11 + k * 2, 1, True, 0)
+        self.assertEqual(shakes, [])
+        go(50, 5, True, 100); go(55, 1, False, 100); self.assertEqual(shakes, [55], "driving: once")
+        go(56, 2, True, 100); go(58, 1, False, 100); self.assertEqual(shakes, [55], "not again right away")
+        go(59, 20, True, -80); go(79, 1, False, -80); self.assertEqual(shakes, [55, 79], "reversing counts too")
+        go(80, 30, True, 0); go(110, 1, False, 0); self.assertEqual(shakes, [55, 79], "stopped a while ago: quiet")
+
+
 class WheelFeelTests(unittest.TestCase):
     """What is sent to a Fanatec base, and that it always ends up back to normal."""
 

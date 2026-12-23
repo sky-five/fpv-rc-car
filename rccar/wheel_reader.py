@@ -374,6 +374,7 @@ def main():
     feel[wheel_feel.FORCE] = values["wheel_force"]
     feel[wheel_feel.ROAD_FEEL] = values["road_feel"]
     road_until = 0.0
+    loss = wheel_feel.LossWarning()
 
     def start_worker():
         p = ctx.Process(target=input_worker, args=(shared, input_stamp, events, commands, feel),
@@ -662,8 +663,9 @@ def main():
 
             fresh = (now - last_tele_time) < 0.5
             live = bool(fresh and tele and tele["link"])
-            if feel[wheel_feel.LIVE] and not live and last_tele_time:
+            if loss.step(now, live, tele["escOff"] if tele else 0):
                 feel_msgs.put(("buzz", 0.6))              # feel it, even while looking at the road
+            if feel[wheel_feel.LIVE] and not live and last_tele_time:
                 commands.put(None)
             if now > road_until:
                 feel[wheel_feel.ROAD] = 0

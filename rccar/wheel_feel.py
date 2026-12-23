@@ -30,6 +30,24 @@ def make_shared(ctx):
     return a
 
 
+class LossWarning:
+    """Shake the wheel when the connection goes? Only while the car is really moving, and not over and over:
+    with a shaky connection the wheel used to vibrate every few seconds, even with the car parked."""
+    MOVED_S, AGAIN_S = 1.5, 15.0
+
+    def __init__(self):
+        self.live, self.moved, self.warned = False, -1e9, -1e9
+
+    def step(self, now, live, power):
+        lost, self.live = self.live and not live, live
+        if live and abs(power) > 10:              # microseconds from neutral
+            self.moved = now
+        if not lost or now - self.moved > self.MOVED_S or now - self.warned < self.AGAIN_S:
+            return False
+        self.warned = now
+        return True
+
+
 class Feel:
     """Keeps one open base up to date, sending only what changed."""
 
