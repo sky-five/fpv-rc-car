@@ -13,7 +13,7 @@
 // Driving runs in its own task that outranks everything else here, so the screen, the web page and
 // WiFi troubles can't delay it.
 
-#define FW_VERSION "3.0.6"
+#define FW_VERSION "3.0.7"
 #define FW_MAJOR 3
 #define FW_MINOR 0
 #define FW_PATCH 5
@@ -101,6 +101,10 @@ static int openSocket() {
   a.sin_family = AF_INET; a.sin_port = htons(UDP_PORT); a.sin_addr.s_addr = INADDR_ANY;
   timeval wait = { 0, 5000 };
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
+  // Our answers take WiFi's "voice" lane. The normal one sends bundles that the hotspot must confirm, and that
+  // jammed for 1.3 s at a time: we heard the laptop, but it heard nothing. The voice lane never bundles.
+  int voice = 6 << 5;
+  setsockopt(fd, IPPROTO_IP, IP_TOS, &voice, sizeof(voice));
   if (bind(fd, (sockaddr*)&a, sizeof(a)) < 0) { close(fd); return -1; }
   return fd;
 }
