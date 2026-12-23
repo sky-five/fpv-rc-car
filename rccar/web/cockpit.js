@@ -5,7 +5,8 @@ const v = $("v");
 
 let ws, S = {}, status = null, camcaps = {};
 let hideStart = false, forcePhone = false, videoPlaying = false, stopped = false;
-let lastTele = 0, tele = null, videoText = "";
+let lastTele = 0, tele = null, videoText = "", phoneInfo = null, dipUntil = 0;
+const POWER_DIP = 9;               // the car's board restarted because its voltage dropped
 const listeners = { setup: [], live: [], settings: [], status: [], camcaps: [] };
 const on = (type, fn) => listeners[type].push(fn);
 const emit = (type, d) => listeners[type].forEach((fn) => fn(d));
@@ -35,6 +36,7 @@ function connect() {
     else if (d.type === "status") { status = d; emit("status", d); refresh(); }
     else if (d.type === "settings") { S = d.values; applySettings(); emit("settings", S); }
     else if (d.type === "camcaps") { camcaps = d; emit("camcaps", d); }
+    else if (d.type === "phoneinfo") { phoneInfo = d; refresh(); }
     else if (d.type === "bye") bye(d.restart);
     else if (listeners[d.type]) emit(d.type, d);
   };
@@ -120,6 +122,7 @@ function drawGear(g) {
 }
 
 function onTelemetry(d) {
+  if (d.reset === POWER_DIP && (!tele || tele.reset !== POWER_DIP || d.seq < tele.seq)) dipUntil = performance.now() + 12000;
   tele = d; lastTele = performance.now();
   mid($("f_steer"), d.steer / 1000); mid($("f_power"), d.escOff / 500);
   bar($("f_brake"), Math.max(d.brake, d.handbrake) / 1000);
@@ -151,14 +154,21 @@ function checks() {
     : w.ok ? ["ok", w.name] : ["bad", w.problem + (w.needsSetup ? "" : " Turn it on, and check it's in PC mode.")];
   const car = !c ? ["wait", "Starting…"]
     : c.netError ? ["bad", "This laptop has no network. Join your home WiFi."]
-    : c.state === "live" ? ["ok", `Connected${tele && tele.rssi > -72 ? "" : ", weak signal"}`]
+    : c.state === "live" ? ["ok", `Connected${tele && tele.rssi > -72 ? "" : ", weak signal"}${tele && tele.reset === POWER_DIP ? ". Its power dipped and it restarted: charge the battery and check the power wires." : ""}`]
     : c.state === "failsafe" ? ["wait", "Found it, connecting…"]
-    : ["wait", net ? `Looking for it. Switch the car on and wait 20 seconds. The number on its little screen should start with ${net}.`
+    : status.hotspot ? ["bad", status.hotspot]
+    : ["wait", net ? "Looking for it. Switch the car on and wait 30 seconds. If its little screen stays on “Switch ESC ON to arm”, it can't find its WiFi: turn on the WiFi or hotspot it knows."
                    : "This laptop isn't on a network. Join your home WiFi."];
-  const phone = status && status.phone ? ["ok", "Connected"]
-    : ["wait", "Scan the code with the phone in the car. It must be on the same WiFi."];
+  const i = status && status.phone && phoneInfo;
+  const phone = status && status.phone ? ["ok", i ? `Connected, battery ${i.battery}%${i.charging ? ", charging" : ""}${phoneTrouble() ? ". " + phoneTrouble() : ""}` : "Connected"]
+    : ["wait", "Open RC Car Camera on the phone in the car. It must be on the same WiFi."];
   const video = videoPlaying ? ["ok", videoText] : ["wait", status && status.phone ? videoText || "Starting…" : "Waiting for the phone"];
   return [["Wheel and pedals", ...wheel], ["Car", ...car], ["Phone camera", ...phone], ["Video", ...video]];
+}
+
+function phoneTrouble() {
+  const i = status && status.phone && phoneInfo;
+  return !i ? "" : i.temp >= 46 ? `The phone is hot (${Math.round(i.temp)}°C): let it cool down` : i.battery <= 15 && !i.charging ? `The phone's battery is low (${i.battery}%)` : "";
 }
 
 let wasLive = false, lastDraw = "";
@@ -184,10 +194,14 @@ function refresh() {
     const left = list.slice(0, 3).filter((x) => x[1] !== "ok").length;
     $("s_title").textContent = left === 0 ? "All connected" : left === 1 ? "Almost ready" : "Getting ready";
   }
+  if (!status || !status.phone) phoneInfo = null;
   const u = status && status.phoneUrls && status.phoneUrls[0] && status.phoneUrls[0].url;
   $("purl").textContent = u || "no network";
   if (u && $("qr").dataset.u !== u) { $("qr").dataset.u = u; $("qr").src = "/qr.svg?i=0&t=" + Date.now(); }
   show("qrbox", !!u);
+  const trying = !$("start").classList.contains("hidden") && list[0][1] === "ok" && ["127.0.0.1", "localhost"].includes(location.hostname);
+  show("try", trying);
+  if (trying) send({ type:"live" });           // ask for live wheel input for the next few seconds
 
   // one red banner for whatever stops you driving, one yellow hint for the driver
   const bad = driving && !status ? "Lost contact with the RC Car app. Reconnecting…"
@@ -195,9 +209,9 @@ function refresh() {
     : driving && list[1][1] !== "ok" ? (wasLive ? "Lost the car. Reconnecting…" : "Car not connected yet") : "";
   $("banner").textContent = bad; const menu = !$("settings").classList.contains("hidden") || !$("wizard").classList.contains("hidden");
   show("banner", !!bad && !menu);
-  const hint = c && c.state === "live" && c.notice;
-  $("toast").textContent = hint || ""; show("toast", !!hint && driving && !menu);
   const live = !!(c && c.state === "live");
+  const hint = live && c.notice || live && performance.now() < dipUntil && "The car's power dipped and it restarted. Charge its battery." || phoneTrouble();
+  $("toast").textContent = hint || ""; show("toast", !!hint && driving && !menu);
   if (wasLive && !live && S.alarm) beep();
   if (live) wasLive = true; else if (!c) wasLive = false;
   if (!live) engine(0);
@@ -232,6 +246,8 @@ const fullscreen = () => document.fullscreenElement ? document.exitFullscreen() 
 $("b_full").onclick = fullscreen;
 $("b_novideo").onclick = () => { if (forcePhone) forcePhone = false; else hideStart = true; refresh(); };
 $("b_phone").onclick = () => { if (videoPlaying) forcePhone = !forcePhone; else hideStart = !hideStart; refresh(); };
+$("b_fix").onclick = () => { openSettings("connection"); setTimeout(() => $("b_find").click(), 100); };
+on("live", (d) => { mid($("y_steer"), d.steer / 1000); bar($("y_gas"), d.gas / 1000); bar($("y_brake"), d.out[2] / 1000); $("y_gear").textContent = gearName(status && status.car ? status.car.gear : 0); });
 $("b_quit").onclick = () => api("/api/app", { do:"quit" }).catch(() => {});
 let idle;
 function awake() { document.body.classList.remove("idle"); clearTimeout(idle);

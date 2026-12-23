@@ -32,7 +32,7 @@ try:
 except ImportError as e:
     sys.exit(f"Missing dependency ({e.name}). Run:  pip install -r requirements.txt")
 
-from . import certs, config, netinfo, protocol, settings
+from . import certs, config, hotspot, netinfo, protocol, settings
 from .lifecycle import StopSignal
 
 EXIT_PORT_IN_USE = 3
@@ -55,6 +55,7 @@ class Hub:
         self._printed_url = None
         self.values = settings.load()
         self.reader = None             # (sendto function, address) of wheel_reader
+        self.hotspot = ""              # why the laptop hotspot isn't on, if it should be
         self.exit_code = None
         self.stop = asyncio.Event()
 
@@ -119,6 +120,7 @@ class Hub:
             "car": car,
             "phoneUrls": [{"url": u, "iface": lbl} for u, lbl in self.phone_urls],
             "readerRunning": car is not None,
+            "hotspot": self.hotspot if self.values["hotspot"] else "",
         }
 
     async def push_status(self):
@@ -246,6 +248,15 @@ async def ca_cert(request):
                         headers={"Content-Disposition": 'attachment; filename="rc-fpv-ca.crt"'})
 
 
+async def phone_app(request):
+    """The Android app, if it has been built on this laptop (HEAD tells the page whether it was)."""
+    if not os.path.exists(config.PHONE_APP):
+        raise web.HTTPNotFound()
+    return _no_cache(web.FileResponse(config.PHONE_APP, headers={
+        "Content-Type": "application/vnd.android.package-archive",
+        "Content-Disposition": 'attachment; filename="rc-car-camera.apk"'}))
+
+
 async def api_status(request):
     hub.refresh_phone_urls()
     return _no_cache(web.json_response(hub.status()))
@@ -296,7 +307,7 @@ async def ws_handler(request):
                     print("[video] phone + cockpit both here -> starting WebRTC", flush=True)
                     await hub.send_to("phone", {"type": "start"})
                 await hub.push_status()
-            elif t in ("offer", "answer", "ice", "cam", "camcaps"):
+            elif t in ("offer", "answer", "ice", "cam", "camcaps", "phoneinfo"):
                 target = "viewer" if role == "phone" else "phone"
                 if t in ("offer", "answer"):
                     ok = hub.roles.get(target) is not None
@@ -376,6 +387,26 @@ async def _watch_network(ssl_ctx):
             await hub.push_status()
 
 
+async def _keep_hotspot():
+    """Settings > Connection > hotspot: on at start, and again if Windows switched it off."""
+    while True:
+        car = hub.car or {}
+        if hub.values["hotspot"] and car.get("state") != "live":
+            was = hub.hotspot
+            hub.hotspot = await asyncio.to_thread(hotspot.ensure_on)
+            if hub.hotspot != was:
+                print(hub.hotspot or "Hotspot is on.", flush=True)
+                await hub.push_status()
+            wait = 60
+        else:
+            wait = 2
+        for _ in range(wait):
+            on = hub.values["hotspot"]
+            await asyncio.sleep(1)
+            if hub.values["hotspot"] != on:
+                break
+
+
 async def _watch_window():
     """App mode: closing the cockpit window stops everything."""
     gone_since = None
@@ -424,6 +455,7 @@ async def main():
     app.router.add_post("/api/app", api_app)
     app.router.add_get("/ws", ws_handler)
     app.router.add_get("/ca.crt", ca_cert)
+    app.router.add_get("/app.apk", phone_app)
     app.router.add_get("/api/status", api_status)
     app.router.add_get("/qr.svg", qr_svg)
 
@@ -449,7 +481,7 @@ async def main():
     print("=" * 64, flush=True)
 
     tasks = [asyncio.create_task(t) for t in
-             [_watch_network(ssl_ctx), _watch_launcher()] + ([_watch_window()] if APP_MODE else [])]
+             [_watch_network(ssl_ctx), _watch_launcher(), _keep_hotspot()] + ([_watch_window()] if APP_MODE else [])]
     await hub.stop.wait()
     await asyncio.sleep(0.2)               # let the goodbye reach the page
     for t in tasks:

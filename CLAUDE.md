@@ -26,11 +26,15 @@ laptop browser over WebRTC. Start with README.md; details in docs/ and firmware/
   pedals = released, gas hold after a lost link) are tested. Keep them.
 - New setting = one line in `rccar/settings.py` plus the code that uses it.
 
+- The phone app is a thin shell around `rccar/web/phone.html` (opened with `?app=1`). Change the
+  page, not the app, whenever possible: the page updates by itself.
+
 ## Environment (the owner's laptop)
 
 - Windows 11, Python 3.14, `pygame-ce` (not `pygame`), aiohttp, cryptography, segno.
 - arduino-cli: `C:\Program Files\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe`;
   ESP32 core 3.3.10; espota under `%LOCALAPPDATA%\Arduino15\packages\esp32\hardware\esp32\3.3.10\tools\`.
+- Android: JDK `D:\dev\tools\jdk-21`, SDK `D:\dev\android-sdk` (`JAVA_HOME`, `ANDROID_HOME`). No Gradle.
 - GitHub CLI: `C:\Program Files\GitHub CLI\gh.exe` (not on the Git Bash PATH).
 
 ## Testing without hardware

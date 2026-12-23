@@ -48,6 +48,7 @@ class Wheel:
                 os.replace(self.path + ".t", self.path); return
             except PermissionError:
                 time.sleep(0.005)
+        raise RuntimeError("fake wheel file stayed busy: this press never happened, run the test again")
 
     async def axis(self, a, *values):
         for v in values:
@@ -152,13 +153,24 @@ async def main(shots):
 
             print("first start")
             await ui.until("checks()[0][1]==='ok' && checks()[1][1]==='ok'", "wheel and car ready with no setup")
-            await asyncio.sleep(0.4); await shot("1-start")
+            await wheel.axis(5, -1)
+            await ui.until("!$('try').classList.contains('hidden') && parseFloat($('y_brake').style.width)>90", "start screen shows the pedals moving")
+            await asyncio.sleep(0.4); await shot("1-start"); await wheel.axis(5, 1)
             p, ph = await browser(s, tmp, 9332, "https://127.0.0.1:8499/phone"); procs.append(p)
             await ph.until("typeof goBtn==='object' && document.readyState==='complete'", "phone page")
             await ph.js(CAMERA)
             await ph.js("goBtn.click(); goBtn.click()")      # an impatient double tap
             await ph.until("document.getElementById('gate').classList.contains('hidden')", "phone streaming")
             await ui.until("videoPlaying && !document.querySelector('#start:not(.hidden)')", "video on the cockpit", 20)
+
+            await ph.js("LENSES[2]='Wide'; LENSES[0]='Normal'")
+            assert await ph.js("lensName({label:'camera2 2, facing back'},0)+lensName({label:'camera2 7, facing back'},3)") == "WideLens 4"
+            assert await ph.js("guessUltraWide([{label:'camera2 0, facing back',deviceId:'a'},{label:'camera2 2, facing back',deviceId:'b'}])") == "b"
+            print("  ok    lenses named, widest chosen")
+            await ph.js("phoneInfo({battery:9,charging:false,temp:31})")
+            await ui.until("/battery is low \\(9%\\)/.test($('toast').textContent)", "warns when the phone's battery is low")
+            await ph.js("phoneInfo({battery:80,charging:false,temp:31})")
+            await ui.until("$('toast').classList.contains('hidden')", "and stops when it's fine")
 
             print("driving")
             await wheel.press(4)
@@ -231,6 +243,12 @@ async def main(shots):
             print("  ok    no take-off: gas has to be released first")
             await ui.until("/Lift off/.test($('toast').textContent)", "and it says so")
             await wheel.axis(1, 1, -1); await ui.until("tele.escOff>0", "then it drives")
+
+            print("phone app download")
+            async with s.head("https://127.0.0.1:8499/app.apk", ssl=False) as r:
+                have = os.path.exists(os.path.join(REPO, "build", "android", "rc-car-camera.apk"))
+                assert r.status == (200 if have else 404), r.status
+                print("  ok    offered" if have else "  ok    not built here, not offered")
 
             print("leaving")
             async with s.post("http://127.0.0.1:8498/api/app", json={"do": "quit"}, headers={"Origin": "http://evil.example"}) as r:

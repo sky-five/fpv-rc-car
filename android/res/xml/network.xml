@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- https only. rc_ca is this laptop's own certificate, added by tools/build_android.py. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="@raw/rc_ca" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

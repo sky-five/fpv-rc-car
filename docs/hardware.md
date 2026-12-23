@@ -29,6 +29,10 @@ The drive log from **2026-09-06** records a mid-drive reboot with reset reason
 **BROWNOUT**: the ESP32's supply sagged under load (servo stall current, or
 throttle punching the battery). Earlier "mystery" reboots in June were
 `POWERON`, meaning the chip lost power completely, which fits the same cause.
+On **2026-12-23** it happened again parked in neutral: brownout restarts about every 50 s with the
+steering servo plugged in, then 7 minutes without one after unplugging it. So check the servo
+first (binding linkage, trim at its limit, buzzing or hot), then the supply.
+
 Fixes, cheapest first:
 
 1. **470–1000 µF low-ESR electrolytic + 0.1 µF ceramic** across the ESP32's 5 V/VIN

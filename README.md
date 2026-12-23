@@ -10,12 +10,28 @@ Select reverse and the view flips to the phone's rear-facing camera.
 
 1. Turn on the wheel and the car.
 2. Double-click **RC Car** on the desktop.
-3. On the phone in the car: scan the code on the screen, tap **Start streaming**. (After the
-   first time it starts by itself when you open the page.)
+3. Open **RC Car Camera** on the phone in the car. It finds the laptop and starts by itself.
+   (No app on that phone? Scan the code on the laptop's screen.)
 
 Right paddle = gear up, left paddle = gear down, both = neutral. Close the window to stop.
 
-The start screen shows what's connected and what to do about anything that isn't.
+The start screen shows what's connected and what to do about anything that isn't, with live bars
+to try the wheel and pedals.
+
+## The phone app
+
+**RC Car Camera** (Android 10+) shows the laptop's camera page without certificate warnings,
+camera questions or codes. It finds the laptop on the WiFi, reconnects by itself (also when the
+address changes), picks the widest lens, and dims its screen after 30 s to stay cool. Touch it to
+wake it. The laptop shows the phone's battery and warns when it's low or hot.
+
+- **Install it again, or on another phone:** scan the code on the laptop, tap *Install the RC Car
+  Camera app*, and allow installing from that browser. Open it and allow the camera.
+- **Build it:** `python tools/build_android.py` (needs a JDK and the Android SDK; `--install` puts it
+  on a phone over adb). It trusts this laptop's certificate only. Another laptop: it asks once.
+- **`--keep-debugging`** also lets it turn Android's wireless debugging back on after a restart or a
+  WiFi drop. Undo: `adb shell pm revoke app.rccar.camera android.permission.WRITE_SECURE_SETTINGS`,
+  or uninstall the app.
 
 ## Settings
 
@@ -29,7 +45,7 @@ Click **Settings** (or press Esc). Everything applies immediately and is remembe
 | Controls | Live view of your wheel, change any button or pedal, straight-line trim, guided setup for a new wheel |
 | Video | Quality, frame rate, lens, zoom, headlights (phone flash), rotate, mirror, brightness |
 | Display and sound | Dashboard size and colour, engine sound, connection alarm, start in fullscreen |
-| Connection | What's connected, **Find the problem**, restart, drive logs, phone certificate |
+| Connection | What's connected, **Find the problem**, start the laptop's hotspot automatically, restart, drive logs |
 
 **A different wheel?** A Fanatec ClubSport V2.5 and a Logitech G29 (with shifter) work as they
 are. Anything else starts the guided setup by itself: "pull the right paddle", "press the gas".
@@ -62,7 +78,8 @@ Two independent paths meet on the laptop:
   `rccar/stream_server.py` only connects the two, serves the pages and holds the settings.
 
 The car is found automatically on any network (last address, `rc-car.local`, broadcast), and
-found again if it restarts. The phone gets the laptop's address from the QR code.
+found again if it restarts. The phone app searches
+the WiFi for the laptop; a browser gets the address from the QR code.
 
 ### Safety behaviour
 
@@ -84,9 +101,11 @@ rccar/
   devices.py             reads the controllers
   wheel_reader.py        wheel -> car at 50 Hz, telemetry, drive logs
   stream_server.py       pages, video signaling, settings, status
+  hotspot.py             starts the Windows hotspot
   discovery.py mdns.py netinfo.py    finding the car, picking the right network
   certs.py protocol.py lifecycle.py config.py
   web/                   viewer.html + cockpit.js + settings.js (laptop), phone.html, vr.html
+android/                 the phone app (tools/build_android.py builds it)
 firmware/car_link_rx/    ESP32 sketch (see firmware/README.md)
 tools/                   doctor, find_car, flash, analyze_log, sim_car (a pretend car)
 tests/                   python -m unittest tests.test_controls ; python tests/e2e.py

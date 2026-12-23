@@ -9,7 +9,7 @@
   :root { --amber:#f2cc0c; --cyan:#38d0ff; --danger:#ff3b30; --ink:#07090a; --panel:rgba(8,12,16,.62); }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   html,body { margin:0; height:100%; background:var(--ink); color:#eaf2f6;
-    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; overflow:hidden; }
+    font-family:system-ui,Roboto,sans-serif; overflow:hidden; }
   #preview { position:fixed; inset:0; width:100%; height:100%; object-fit:cover; background:#000; }
   #scrim { position:fixed; inset:0; pointer-events:none;
     background:radial-gradient(120% 80% at 50% 0%, transparent 40%, rgba(0,0,0,.55) 100%); }
@@ -17,11 +17,11 @@
     backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
   #top { top:0; background:linear-gradient(180deg,var(--panel),transparent); }
   #bottom { bottom:0; background:linear-gradient(0deg,var(--panel),transparent); justify-content:space-between; flex-wrap:wrap; }
-  .tag { font-size:12px; letter-spacing:.14em; text-transform:uppercase; color:var(--cyan); }
+  .tag { font-size:15px; font-weight:600; color:#eaf2f6; }
   .dot { width:9px; height:9px; border-radius:50%; background:#555; box-shadow:0 0 8px #555; }
   .dot.live { background:var(--cyan); box-shadow:0 0 10px var(--cyan); }
   .dot.warn { background:var(--danger); box-shadow:0 0 10px var(--danger); }
-  #cam { font-weight:700; letter-spacing:.16em; font-size:13px; padding:4px 10px;
+  #cam { font-weight:600; font-size:14px; padding:4px 10px;
     border:1px solid var(--cyan); border-radius:999px; color:var(--cyan); }
   #cam.front { color:var(--danger); border-color:var(--danger); }
   select { background:rgba(0,0,0,.4); color:#eaf2f6; border:1px solid rgba(255,255,255,.22);
@@ -33,25 +33,25 @@
   #gate p { margin:0; max-width:32ch; color:#9fb2bd; font-size:14px; line-height:1.5; }
   #gate a { color:var(--cyan); }
   #go { border:none; border-radius:14px; padding:18px 34px; background:var(--amber); color:#1a1500;
-    font:700 17px/1 ui-monospace,monospace; letter-spacing:.04em; cursor:pointer; box-shadow:0 10px 30px rgba(242,204,12,.25); }
+    font:700 18px/1 system-ui,sans-serif; cursor:pointer; box-shadow:0 10px 30px rgba(242,204,12,.25); }
   #go:active { transform:translateY(1px); }
   .hidden { display:none !important; }
   #revflash { position:fixed; top:64px; left:50%; transform:translateX(-50%); color:var(--danger);
-    font-weight:700; letter-spacing:.28em; font-size:15px; text-shadow:0 0 14px rgba(255,59,48,.6); animation:pulse 1s infinite; }
+    font-weight:700; font-size:18px; text-shadow:0 0 14px rgba(255,59,48,.6); animation:pulse 1s infinite; }
   @keyframes pulse { 50% { opacity:.35; } }
 </style>
 </head>
 <body>
   <video id="preview" autoplay playsinline muted></video>
   <div id="scrim"></div>
-  <div id="revflash" class="hidden">REVERSE — REAR VIEW</div>
+  <div id="revflash" class="hidden">Reversing</div>
 
   <div id="top" class="bar">
     <span class="dot" id="dot"></span>
-    <span class="tag" id="state">connecting</span>
+    <span class="tag" id="state">Connecting…</span>
     <span style="flex:1"></span>
-    <span class="tag" id="g">G —</span>
-    <span id="cam">REAR</span>
+    <span class="tag" id="g"></span>
+    <span id="cam">Front view</span>
   </div>
 
   <div id="bottom" class="bar">
@@ -62,10 +62,11 @@
 
   <div id="gate">
     <h1>RC Car <b>Camera</b></h1>
-    <p>Mount faces forward. The rear camera streams the driving view; reverse gear flips to the front camera so you can see behind.</p>
-    <button id="go">Start streaming</button>
+    <p>Put the phone in the car with its back camera facing forward, then tap Start.</p>
+    <button id="go">Start</button>
     <p id="err" style="color:var(--danger)"></p>
-    <p style="font-size:12px">Tired of the certificate warning? <a href="/ca.crt">Download this certificate</a>, then
+    <p id="getapp" class="hidden">Android phone? <a href="/app.apk">Install the RC Car Camera app</a> and you never need this page again.</p>
+    <p id="certhelp" style="font-size:12px">Tired of the certificate warning? <a href="/ca.crt">Download this certificate</a>, then
       Settings → Security → Encryption &amp; credentials → Install a certificate → CA certificate.</p>
   </div>
 
@@ -93,8 +94,10 @@ let curQuality = "720";
 let switching = false, wakeLock = null, pendingIce = [];
 let camIds = { user:null, environment:null };
 let backCams = [];                                          // all environment-facing lenses
-let selectedBackId = null;
-try { selectedBackId = localStorage.getItem("rc_back_lens"); } catch (e) {}
+let selectedBackId = null, savedLensLabel = null;           // ids can change between visits, labels don't
+try { selectedBackId = localStorage.getItem("rc_back_lens");
+      savedLensLabel = localStorage.getItem("rc_back_lens_label"); } catch (e) {}
+const IN_APP = new URLSearchParams(location.search).has("app");   // opened by the RC Car Camera app
 let desiredZoom = 1, desiredTorch = false, desiredFps = 30, reverseCam = true;
 let gear = 0, lookingBack = false;
 
@@ -111,7 +114,7 @@ function diag(msg) { send({ type:"diag", msg }); }
 // back lens (ultra-wide) — that buys back horizontal field of view. Label-based
 // guess for the default; the dropdown lets you override per device (labels vary).
 function guessUltraWide(cams) {
-  const wide = cams.find(c => /(ultra|wide|uw|0\.5|0,5)/i.test(c.label || ""));
+  const wide = cams.find((c, i) => lensName(c, i) === "Wide") || cams.find(c => /(ultra|wide|uw|0\.5|0,5)/i.test(c.label || ""));
   return wide ? wide.deviceId : (cams[0] ? cams[0].deviceId : null);
 }
 
@@ -132,14 +135,18 @@ async function refreshCamIds() {
     if (!camIds.environment && backCams[0]) camIds.environment = backCams[0].deviceId;
     // Keep a valid rear lens selected: persisted choice if still present, else ultra-wide guess.
     if (!selectedBackId || !backCams.some(c => c.deviceId === selectedBackId)) {
-      selectedBackId = guessUltraWide(backCams);
+      const same = backCams.find(c => savedLensLabel && c.label === savedLensLabel);
+      selectedBackId = same ? same.deviceId : guessUltraWide(backCams);
     }
     populateLensDropdown();
   } catch (e) {}
 }
 
-function lensName(c, i) {   // strip Chrome's "camera2 N, facing back" noise
-  return c.label.replace(/^camera2\s*/i, "").replace(/,?\s*facing back/i, "").trim() || `Lens ${i + 1}`;
+const LENSES = Object.fromEntries((new URLSearchParams(location.search).get("lenses") || "")
+  .split(",").filter(Boolean).map((x) => x.split(":")));              // the app knows each lens' real width
+function lensName(c, i) {
+  const id = (c.label.match(/^camera2? (\d+)/i) || [])[1];           // browsers only say "camera2 2, facing back"
+  return LENSES[id] || (id !== undefined || !c.label ? `Lens ${i + 1}` : c.label.replace(/,?\s*facing back/i, ""));
 }
 
 function populateLensDropdown() {
@@ -195,7 +202,7 @@ async function getCamera(facing) {
 
 function updateCamLabel() {
   const front = curFacing === "user";
-  camEl.textContent = front ? "FRONT" : "REAR";
+  camEl.textContent = front ? "Rear view" : "Front view";
   camEl.classList.toggle("front", front);
   revFlash.classList.toggle("hidden", !front);
   const t = localStream && localStream.getVideoTracks()[0];
@@ -241,13 +248,18 @@ async function start() {
   try { localStream = await getCamera(curFacing); }
   catch (e) {
     started = false;
-    errEl.textContent = "Camera blocked: " + e.message +
-      ". Accept the certificate (https) and grant camera permission.";
+    errEl.textContent = e.name === "NotAllowedError" ? "Camera is blocked. Allow the camera for this page, then tap Start."
+      : "The camera is busy (" + e.message + "). Close other camera apps.";
+    if (IN_APP) setTimeout(start, 3000);      // nobody can tap a phone that's strapped inside a car
     return;
   }
   preview.srcObject = localStream;
   watchTrack();
   await refreshCamIds();         // labels are available now that permission is granted
+  const now = localStream.getVideoTracks()[0].getSettings().deviceId;
+  if (selectedBackId && now && now !== selectedBackId) {      // opened the default lens; go to the chosen one
+    try { await restream(); } catch (e) { diag("lens switch failed: " + e.message); }
+  }
   updateCamLabel();
   requestWakeLock();
   gate.classList.add("hidden");
@@ -256,8 +268,8 @@ async function start() {
 
 function connect() {
   const me = ws = new WebSocket(`wss://${location.host}/ws`);
-  ws.onopen = () => { setState("waiting for cockpit", null); me.send(JSON.stringify({ type:"hello", role:"phone" })); };
-  ws.onclose = () => { setState("laptop unreachable — retrying", "warn"); setTimeout(connect, 1000); };
+  ws.onopen = () => { setState("Waiting for the laptop", null); me.send(JSON.stringify({ type:"hello", role:"phone" })); };
+  ws.onclose = () => { setState("Can't reach the laptop. Trying again…", "warn"); setTimeout(connect, 1000); };
   ws.onmessage = async (ev) => {
     const d = JSON.parse(ev.data);
     if (d.type === "start") { negotiate(); reportCaps(); }
@@ -276,6 +288,7 @@ function connect() {
   };
 }
 
+const phoneInfo = (i) => send({ type:"phoneinfo", ...i });       // called by the app
 function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
 
 // Prefer the phone's hardware H.264 encoder over software VP8: lower encode latency,
@@ -296,7 +309,7 @@ async function negotiate() {
   if (!localStream) return;
   if (pc) pc.close();
   pendingIce = [];
-  setState("connecting video…", null);
+  setState("Starting video…", null);
   pc = new RTCPeerConnection({ iceServers: [] });
   const thisPc = pc;
   pc.onicecandidate = (e) => { if (e.candidate) send({ type:"ice", candidate:e.candidate }); };
@@ -304,8 +317,8 @@ async function negotiate() {
     if (pc !== thisPc) return;
     const s = pc.connectionState;
     diag("video connection: " + s);
-    if (s === "connected") setState("streaming", "live");
-    else if (s === "failed" || s === "disconnected") setState(s + " — cockpit will retry", "warn");
+    if (s === "connected") setState("Sending video", "live");
+    else if (s === "failed" || s === "disconnected") setState("Video interrupted. Reconnecting…", "warn");
   };
   const track = localStream.getVideoTracks()[0];
   videoSender = pc.addTrack(track, localStream);
@@ -342,7 +355,7 @@ async function useStream(newStream) {
 async function switchCamera(facing) {
   if (switching || facing === curFacing) return;
   switching = true;
-  setState("switching camera…", null);
+  setState("Switching camera…", null);
   // Most phones can't hold two cameras open, so release the current one first
   // (a brief freeze on the cockpit) instead of timing out trying both.
   try { localStream.getVideoTracks().forEach((t) => t.stop()); } catch (e) {}
@@ -350,10 +363,10 @@ async function switchCamera(facing) {
     const s = await getCamera(facing);
     curFacing = facing;
     await useStream(s);
-    setState("streaming", "live");
+    setState("Sending video", "live");
   } catch (e) {
     diag(`camera switch to ${facing} failed: ${e.message}`);
-    setState("cam switch failed", "warn");
+    setState("Couldn't switch camera", "warn");
     backoffUntil = performance.now() + SWITCH_BACKOFF_MS;
     try { await useStream(await getCamera(curFacing)); } catch (e2) {}   // get the old view back
   } finally {
@@ -376,8 +389,8 @@ function watchTrack() {
   const t = localStream.getVideoTracks()[0];
   t.onended = () => setTimeout(() => { if (!switching) restream().catch(() => watchLater()); }, 1000);
 }
-function watchLater() { setState("camera busy — retrying", "warn");
-  setTimeout(() => restream().then(() => setState("streaming", "live")).catch(watchLater), 3000); }
+function watchLater() { setState("Camera busy. Trying again…", "warn");
+  setTimeout(() => restream().then(() => setState("Sending video", "live")).catch(watchLater), 3000); }
 
 function updateWant() {
   // Gears 6 (R) and 7 (r2) are reverse -> front camera (faces rearward on the car).
@@ -386,8 +399,8 @@ function updateWant() {
 }
 
 function onTelemetry(d) {
-  document.getElementById("g").textContent = "G " +
-    (d.gear === 6 ? "R" : d.gear === 7 ? "r2" : d.gear);
+  document.getElementById("g").textContent = "Gear " +
+    (d.gear === 0 ? "N" : d.gear === 6 ? "R" : d.gear === 7 ? "R2" : d.gear);
   gear = d.gear;
   updateWant();
 }
@@ -406,16 +419,21 @@ async function restream() {
 lensSel.onchange = async () => {
   selectedBackId = lensSel.value || null;
   try {
-    if (selectedBackId) localStorage.setItem("rc_back_lens", selectedBackId);
-    else localStorage.removeItem("rc_back_lens");
+    const cam = backCams.find(c => c.deviceId === selectedBackId);
+    if (cam) { localStorage.setItem("rc_back_lens", cam.deviceId); localStorage.setItem("rc_back_lens_label", cam.label); }
+    else { localStorage.removeItem("rc_back_lens"); localStorage.removeItem("rc_back_lens_label"); }
+    savedLensLabel = cam ? cam.label : null;
   } catch (e) {}
   if (curFacing !== "environment" || !localStream) return;   // only the rear view uses the lens picker
-  try { await restream(); } catch (e) { setState("lens switch failed", "warn"); }
+  try { await restream(); } catch (e) { setState("Couldn't switch lens", "warn"); }
 };
 
 goBtn.onclick = start;
 // Allowed before? Then don't make anyone tap a phone that's strapped inside a car.
-if (navigator.permissions) navigator.permissions.query({ name:"camera" })
+if (IN_APP) { document.getElementById("certhelp").remove(); goBtn.classList.add("hidden"); start(); }
+else if (/Android/.test(navigator.userAgent)) fetch("/app.apk", { method:"HEAD" })
+  .then((r) => document.getElementById("getapp").classList.toggle("hidden", !r.ok)).catch(() => {});
+if (!IN_APP && navigator.permissions) navigator.permissions.query({ name:"camera" })
   .then((p) => { if (p.state === "granted") start(); }).catch(() => {});
 </script>
 </body>

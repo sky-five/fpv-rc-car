@@ -9,12 +9,16 @@ What the app printed last time is in `.rccar/last-run.log`.
 | "Wheel is off or unplugged" | Turn the wheel on, check USB, make sure it's in PC mode. |
 | "Can't see the gas pedal" | Pedal cable. |
 | A pedal or button does the wrong thing | Settings > Controls > Change next to it. |
-| "Looking for it" next to Car | Restart the car, wait 20 s. Its screen must show the same first three numbers as the laptop. |
+| "Looking for it" next to Car | Restart the car, wait 30 s. If its screen stays on "Switch ESC ON to arm" it can't find its WiFi: turn on the WiFi or hotspot it knows (2.4 GHz). |
+| "Its power dipped and it restarted" | Charge the car's battery, check the power wires, then the steering servo. See [hardware.md](hardware.md). |
+| Hotspot is off after a restart | Settings > Connection > Start this laptop's hotspot automatically. |
 | Car steers the wrong way | Settings > Driving > Reverse steering direction. |
 | Car pulls to one side | Settings > Controls > Straight-line trim. At +-120 it's at the limit: re-seat the servo arm. |
 | Picture sideways or upside down | Press R, or Settings > Video > Rotate. |
 | Choppy picture | Settings > Video > 480p. |
-| Phone says "laptop unreachable" | Phone on the same WiFi? Scan the code again: the laptop's address may have changed. |
+| Phone app keeps saying "Looking for your laptop" | Is RC Car open on the laptop, and the phone on the same WiFi or on the laptop's hotspot? |
+| Phone app says "New laptop found" | Normal on another laptop, or after deleting `.rccar`. Tap *Use this laptop*. |
+| Phone screen went dark while streaming | Normal, it saves heat and battery. Touch it. |
 | "Lift off the gas" and nothing moves | Safety: release the gas once. |
 | Nothing opens at all | Run `RC Car.cmd` in the project folder. |
 

@@ -52,6 +52,9 @@
   everything, guided setup for any wheel, single controls can be re-learned. Start screen
   explains problems in plain words. Safety: neutral after any wheel trouble, gas must be
   released after a lost connection. End-to-end test with a pretend car, wheel and phone.
+- **2026-12-23 — phone app.** RC Car Camera for Android: no certificate warning, no code to scan,
+  finds the laptop by itself. The laptop can start its own hotspot, shows live wheel bars on the
+  start screen, and warns about the car's power dips and the phone's battery and heat.
 
 ## What the drive logs say
 

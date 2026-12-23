@@ -96,6 +96,11 @@ SCHEMA = [
     {"tab": "display", "title": "Window", "items": [
         _toggle("fullscreen", "Start in fullscreen", False, "Takes effect next time. F11 switches any time."),
     ]},
+    {"tab": "connection", "title": "Laptop hotspot", "items": [
+        _toggle("hotspot", "Start this laptop's hotspot automatically", False,
+                "For when the car and phone connect straight to the laptop. "
+                "Uses the name and password from Windows Settings, Mobile hotspot."),
+    ]},
     {"tab": "connection", "title": "Advanced", "items": [
         {"key": "car_ip", "label": "Car address", "type": "text", "default": "",
          "placeholder": "automatic",

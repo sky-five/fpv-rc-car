@@ -50,6 +50,9 @@ button.quiet:hover { color:var(--ink); }
 #start .card { display:grid; grid-template-columns:auto minmax(320px,540px); gap:44px; align-items:center; }
 #qrbox { background:#fff; border-radius:12px; padding:12px; width:270px; height:270px; }
 #qrbox img { width:100%; height:100%; image-rendering:pixelated; display:block; }
+#phonebox { width:270px; } #phonebox h2 { margin-bottom:8px; } #phonebox p { margin-bottom:8px; } #phonebox #qrbox { margin:14px 0 8px; }
+#phonebox .small { font-size:13px; overflow-wrap:anywhere; }
+#try { margin-top:4px; } #try p { margin-bottom:8px; }
 .checks { list-style:none; margin:0 0 18px; padding:0; }
 .checks li { display:grid; grid-template-columns:22px 1fr; gap:12px; padding:11px 0; border-bottom:1px solid var(--line); }
 .checks b { font-weight:650; } .checks .dim { font-size:15px; }

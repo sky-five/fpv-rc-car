@@ -30,13 +30,25 @@
   <!-- Start screen: until video is playing -->
   <section id="start">
     <div class="card">
-      <div id="qrbox"><img id="qr" alt="Code to scan with the phone in the car" /></div>
+      <div id="phonebox">
+        <h2>Phone in the car</h2>
+        <p>Open <b>RC Car Camera</b> on it. It connects by itself.</p>
+        <p class="dim">No app? Scan this code instead.</p>
+        <div id="qrbox"><img id="qr" alt="Code to scan with the phone in the car" /></div>
+        <p class="dim small" id="purl">…</p>
+      </div>
       <div>
         <h1 id="s_title">Getting ready</h1>
         <ul id="checks" class="checks"></ul>
-        <p class="dim">Phone address: <b id="purl">…</b></p>
+        <div id="try" class="hidden">
+          <p class="dim">Try your wheel. The bars should follow.</p>
+          <div class="g"><span>Steer</span><div class="track mid"><div class="fill" id="y_steer"></div></div></div>
+          <div class="g"><span>Gas</span><div class="track"><div class="fill" id="y_gas"></div></div></div>
+          <div class="g"><span>Brake</span><div class="track"><div class="fill red" id="y_brake"></div></div></div>
+          <div class="g"><span>Gear</span><b id="y_gear">N</b></div>
+        </div>
         <div class="row">
-          <button id="b_novideo">Drive without video</button>
+          <button id="b_novideo">Drive without video</button><button id="b_fix">Find the problem</button>
         </div>
       </div>
     </div>
@@ -44,7 +56,7 @@
 
   <nav id="dock">
     <button id="b_set">Settings</button>
-    <button id="b_phone">Phone code</button>
+    <button id="b_phone">Connections</button>
     <button id="b_full">Fullscreen</button>
     <button id="b_quit">Quit</button>
   </nav>

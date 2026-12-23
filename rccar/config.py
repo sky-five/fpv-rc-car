@@ -30,6 +30,7 @@ def _float(name, default):
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATE_DIR = os.environ.get("RC_STATE_DIR") or os.path.join(REPO_ROOT, ".rccar")   # settings, certs (gitignored)
 LOG_DIR = os.environ.get("RC_LOG_DIR") or os.path.join(REPO_ROOT, "logs")         # per-drive CSV logs (gitignored)
+PHONE_APP = os.path.join(REPO_ROOT, "build", "android", "rc-car-camera.apk")   # tools/build_android.py
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 
 # --- Car (ESP32) ------------------------------------------------------------

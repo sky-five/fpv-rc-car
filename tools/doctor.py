@@ -107,10 +107,11 @@ def main():
         ip, via, tele = discovery.find_car(timeout=8)
     if not ip:
         warn("The car did not answer (tried last-known IP, mDNS, OS resolver, broadcast).",
-             "Switch the car off and on, and wait 20 seconds. Its little screen should show an address"
-             + (f" starting with {lans[0].ip.rsplit('.', 1)[0]}." if lans else ".")
-             + " If it shows a different one, it joined another WiFi (it tries the hotspot before home):"
-             " turn that hotspot off and restart the car. Dark screen or restarting = car battery/power.")
+             "Switch the car off and on, and wait 30 seconds. Its little screen should show an address"
+             + (" starting with " + " or ".join(f"{i.ip.rsplit('.', 1)[0]}.x" for i in lans) + "." if lans else ".")
+             + " Still says 'Switch ESC ON to arm' = it can't find its WiFi: turn on the WiFi or hotspot it"
+             " knows (2.4 GHz). A different address = it joined another WiFi: connect this laptop to that one."
+             " Dark screen or restarting = car battery/power.")
     else:
         ok(f"car answered at {ip} (found via {via})")
         iface = netinfo.iface_for(ip)
@@ -155,8 +156,8 @@ def main():
         ok("running")
         info(f"phone connected: {'yes (' + str(app.get('phoneAddr')) + ')' if app.get('phone') else 'no'}")
         if not app.get("phone"):
-            warn("the phone isn't connected", "On the phone in the car: join the same WiFi, scan the code, "
-                                              "tap Start streaming.")
+            warn("the phone isn't connected", "On the phone in the car: join the same WiFi and "
+                                              "open RC Car Camera.")
 
     head("Wheel")
     try:

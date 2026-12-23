@@ -110,7 +110,7 @@ const PAGES = {
     const lens = el("div", "seg"), r = row("Lens", "Widest usually feels best.", lens);
     page.insertBefore(r, page.children[1]);
     const draw = () => { const l = camcaps.lenses || []; r.classList.toggle("hidden", l.length < 2);
-      lens.replaceChildren(...l.map((x, n) => { const b = btn(`Lens ${n + 1}`, () => send({ type:"cam", lens:x.id })); b.title = x.name; b.setAttribute("aria-pressed", x.id === camcaps.lens); return b; })); };
+      lens.replaceChildren(...l.map((x, n) => { const b = btn(x.name || `Lens ${n + 1}`, () => send({ type:"cam", lens:x.id })); b.title = x.name; b.setAttribute("aria-pressed", x.id === camcaps.lens); return b; })); };
     onCaps = draw; draw(); page.append(resetButton("video"));
   },
   display(page) { groups(page, "display"); page.append(resetButton("display")); },
@@ -122,9 +122,9 @@ const PAGES = {
     const rep = el("div", "hidden"); rep.id = "report";
     const go = btn("Find the problem", async () => { go.disabled = true; go.textContent = "Checking… about 20 seconds";
       try { rep.textContent = (await api("/api/doctor", {})).text; } catch (e) { rep.textContent = e.message; }
-      rep.classList.remove("hidden"); go.disabled = false; go.textContent = "Check again"; }, "primary");
+      rep.classList.remove("hidden"); go.disabled = false; go.textContent = "Check again"; }, "primary"); go.id = "b_find";
     const d = el("div", "row"); d.style.margin = "8px 0 16px"; d.append(go, btn("Restart the app", () => api("/api/app", { do:"restart" }).catch(() => {})), btn("Open drive logs", () => api("/api/app", { do:"logs" }).catch((e) => fail(e.message))));
-    page.append(d, rep, el("h3", "", "Phone"), el("p", "note", "To get rid of the phone's certificate warning, open this address on the phone once and install the file (Settings, Security, Install a certificate, CA certificate):"));
+    page.append(d, rep, el("h3", "", "Phone"), el("p", "note", "Use the RC Car Camera app on the phone: no codes, no warnings. In a browser instead, you can stop the certificate warning: open this address on the phone once and install the file (Settings, Security, Install a certificate, CA certificate):"));
     const ca = el("p"); page.append(ca); updaters.push(() => { const u = status && status.phoneUrls && status.phoneUrls[0]; ca.textContent = u ? u.url.replace("/phone", "/ca.crt") : "no network"; });
     groups(page, "connection");
   },
