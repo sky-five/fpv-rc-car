@@ -30,6 +30,7 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.SslErrorHandler;
 import android.webkit.WebChromeClient;
@@ -221,8 +222,18 @@ public class MainActivity extends Activity {
 
     /** Dark = lowest brightness and the page draws nothing. The camera carries on the same. */
     private void dark(boolean on) {
-        brightness(on ? 0.01f : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE);
+        isDark = on;
+        brightness(lamp ? 1f : on ? 0.01f : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE);
         if (web != null) web.evaluateJavascript("typeof dim==='function'&&dark!==" + on + "&&dim(" + on + ")", null);
+    }
+
+    private boolean isDark, lamp;
+
+    /** What the laptop's page may ask for: the screen as a light, for reversing in the dark. The flash points forward. */
+    private final class PhoneApi {
+        @JavascriptInterface public void light(boolean on) {
+            runOnUiThread(() -> { lamp = on && visible; dark(isDark); });
+        }
     }
 
     private void brightness(float b) {
@@ -239,7 +250,7 @@ public class MainActivity extends Activity {
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
-        boolean dark = getWindow().getAttributes().screenBrightness >= 0;
+        boolean dark = isDark;
         wake();
         return dark || super.dispatchTouchEvent(e);    // the first touch only wakes the screen
     }
@@ -291,6 +302,7 @@ public class MainActivity extends Activity {
     // --- the camera page --------------------------------------------------------------
 
     private void dropPage() {
+        lamp = false;
         if (web == null) return;
         root.removeView(web);
         web.destroy();
@@ -311,6 +323,7 @@ public class MainActivity extends Activity {
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
         s.setTextZoom(100);
+        web.addJavascriptInterface(new PhoneApi(), "rcPhone");     // only the laptop's own page ever loads here
         web.setWebViewClient(new Client());
         web.setWebChromeClient(new WebChromeClient() {
             @Override public void onPermissionRequest(PermissionRequest r) {

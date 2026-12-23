@@ -10,7 +10,10 @@
 #include <WiFi.h>
 #include <DNSServer.h>
 #include "esp_sleep.h"
+#include "esp_wifi.h"
+#include "esp_private/wifi.h"
 #include "store.h"
+#include "quiet.h"
 
 #define CAR_NAME "rc-car"             // rc-car.local; must match CAR_HOSTNAME in rccar/config.py
 #define SETUP_SSID "RC-Car"
@@ -45,7 +48,23 @@ static int order[MAX_SAVED + 4], numOrder = 0, orderAt = 0;
 static uint32_t stateMs = 0, attemptMs = 0, downMs = 0, setupMs = 0, setupUsedMs = 0;
 static uint8_t rounds = 0, authFails = 0;
 static bool sawKnown = false;
-static uint8_t quietTries = 0;              // times we joined again because the laptop went quiet
+static Quiet quiet;
+int netRate = 0;                            // the fixed sending speed in Mbit/s; 0 = the chip chooses
+
+// The chip guesses a sending speed and corrects it with experience. We send ten small messages a second and move:
+// it never catches up, and at -60 dBm a third of them got lost (none when parked). So always the sturdiest speed.
+// That only works without bundling, which Arduino switches on: build_opt.h sends its esp_wifi_init here.
+#ifndef esp_wifi_init
+#error "build_opt.h is missing: it belongs next to car_link_rx.ino"
+#endif
+#undef esp_wifi_init
+extern "C" esp_err_t esp_wifi_init(const wifi_init_config_t* config);
+extern "C" esp_err_t car_wifi_init(const wifi_init_config_t* config) {
+  wifi_init_config_t c = *config;
+  c.ampdu_tx_enable = 0;
+  return esp_wifi_init(&c);
+}
+static void steadyRate() { netRate = esp_wifi_internal_set_fix_rate(WIFI_IF_STA, true, WIFI_PHY_RATE_6M) == ESP_OK ? 6 : 0; }
 
 const char* wifiReasonText(uint8_t r) {
   switch (r) {
@@ -117,6 +136,7 @@ static void attempt(uint32_t now) {
   if (!n) return;
   strlcpy(netName, n->ssid, sizeof(netName));
   WiFi.disconnect();
+  steadyRate();                        // again each time: switching our setup WiFi on or off resets it
   WiFi.begin(n->ssid, n->pass);
 }
 
@@ -194,13 +214,15 @@ void netRetry() { rounds = 0; wasUp = false; downMs = millis(); startScan(downMs
 
 // Called while our WiFi looks fine. here: the laptop and we hear each other. seen: we did since the start.
 // A hotspot can drop us without us noticing: its broadcasts still arrive, so hearing the laptop proves nothing.
-void netQuiet(uint32_t now, bool here, bool seen) {
-  static uint32_t quietMs = 0;
-  if (here) { quietTries = 0; quietMs = now; return; }
-  uint32_t since = (int32_t)(stateMs - quietMs) > 0 ? stateMs : quietMs;     // silent for all of this WiFi connection
-  static const uint32_t WAIT[] = { 5000, 10000, 30000, 120000 };
-  if (now - since < (!seen ? 120000 : netUnheard && !quietTries ? 1500 : WAIT[quietTries])) return;
-  if (quietTries < 3) quietTries++;
+// bye: the laptop said goodbye, so its silence is no reason to restart.
+void netQuiet(uint32_t now, bool here, bool seen, bool bye) {
+  static uint32_t hereMs = 0;
+  if (!here) hereMs = now;
+  else if (now - hereMs > 20000) sinceOn.quietRestarts = 0;            // all is well again
+  bool may = !bye && sinceOn.quietRestarts < 2;
+  QuietDo what = quiet.step(now, stateMs, here, netUnheard, seen || sinceOn.quietRestarts, may);
+  if (what == QUIET_WAIT) return;
+  if (what == QUIET_RADIO) { sinceOn.quietRestarts++; if (restartWithRadio()) return; }
   setTx(WIFI_POWER_19_5dBm);
   netRetry();
 }
@@ -212,7 +234,7 @@ static void joined(uint32_t now) {
   rounds = 0;
   sinceOn.radioRestarts = 0;
   watchSignal(now, true);
-  if (quietTries < 2) note(EV_WIFI_UP, 0, (int8_t)netRssi);      // the later ones are routine
+  if (quiet.tries < 2) note(EV_WIFI_UP, 0, (int8_t)netRssi);      // the later ones are routine
   static bool clock = false;
   if (!clock) { clock = true; configTime(0, 0, "pool.ntp.org", "time.google.com"); }
   enter(NET_UP, now);
@@ -221,7 +243,7 @@ static void joined(uint32_t now) {
 static void roundFailed(uint32_t now) {
   if (rounds < 255) rounds++;
   setTx(WIFI_POWER_19_5dBm);
-  if (rounds >= 2) {
+  if (rounds >= (quiet.tries ? 1 : 2)) {                  // it worked a moment ago: don't waste time
     // Other networks are there but not ours: the radio is fine, so ask for a new network.
     bool radioFine = numSeen > 0 && !sawKnown;
     if (radioFine || sinceOn.radioRestarts >= 2 || !restartWithRadio()) openSetup(false, now);

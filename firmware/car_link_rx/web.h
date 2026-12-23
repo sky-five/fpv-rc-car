@@ -70,10 +70,10 @@ static void sendStatus() {
   char b[420];
   snprintf(b, sizeof(b),
            "{\"fw\":\"%s\",\"up\":%lu,\"ip\":\"%s\",\"rssi\":%d,\"laptop\":%s,\"pps\":%u,\"gear\":%u,\"moving\":%s,\"dips\":%u,\"power\":%d,"
-           "\"drops\":%u,\"reset\":%d,\"heap\":%lu,\"tx\":%d,\"pin\":%u,\"setup\":%s,\"pending\":%s,\"undo\":%s,\"safe\":%s,\"problem\":",
+           "\"drops\":%u,\"reset\":%d,\"heap\":%lu,\"tx\":%d,\"rate\":%d,\"pin\":%u,\"setup\":%s,\"pending\":%s,\"undo\":%s,\"safe\":%s,\"problem\":",
            FW_VERSION, (unsigned long)(millis() / 1000), netState == NET_UP ? ipStr : "192.168.4.1", netRssi, d.live ? "true" : "false", d.pps, d.gear,
            d.escUs != 1500 ? "true" : "false", sinceOn.dips, dipPower(), sinceOn.wifiDrops, (int)esp_reset_reason(), (unsigned long)esp_get_free_heap_size(),
-           (int)txPower / 4, lastExtraPin, setupOn ? "true" : "false", hook.pending() ? "true" : "false", Update.canRollBack() ? "true" : "false", safeMode ? "true" : "false");
+           (int)txPower / 4, netRate, lastExtraPin, setupOn ? "true" : "false", hook.pending() ? "true" : "false", Update.canRollBack() ? "true" : "false", safeMode ? "true" : "false");
   String o = String(b) + quoted(netProblem()) + ",\"wifi\":" + quoted(netState == NET_UP ? netName : "") + ",\"nets\":[";
   bool first = true;
   for (int i = 0; i < knownCount(); i++) {

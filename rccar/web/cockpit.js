@@ -153,7 +153,7 @@ function placeVideo() {
 }
 let gliding = 0;
 function glide(now) {                        // the eyes follow the stick in about a fifth of a second
-  const part = 1 - Math.exp(-Math.min(50, now - gliding || 16) / 70); gliding = now;
+  const part = 1 - Math.exp(-Math.max(1, Math.min(50, now - gliding)) / 70); gliding = now;
   for (const a of ["x", "y"]) eyes[a] = Math.abs(look[a] - eyes[a]) < .004 ? look[a] : eyes[a] + (look[a] - eyes[a]) * part;
   placeVideo();
   if (eyes.x !== look.x || eyes.y !== look.y) requestAnimationFrame(glide); else gliding = 0;

@@ -26,9 +26,10 @@ struct SinceOn {
   uint8_t wifiDrops, wifiReason, radioRestarts;
   uint8_t crashes;         // in a row, without a healthy minute in between
   uint8_t planned;         // the restart we are about to do is on purpose
+  uint8_t quietRestarts;   // radio restarts because the laptop couldn't hear us, until it does for a while
 };
 RTC_NOINIT_ATTR SinceOn sinceOn;
-static const uint32_t SINCE_ON_MAGIC = 0x52434333;
+static const uint32_t SINCE_ON_MAGIC = 0x52434334;
 
 inline int dipPower() { return sinceOn.level >= 3 ? 50 : sinceOn.level == 2 ? 70 : 100; }
 

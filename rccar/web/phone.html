@@ -37,11 +37,14 @@
   .hidden { display:none !important; }
   #revflash { position:fixed; top:64px; left:50%; transform:translateX(-50%); color:var(--danger);
     font-weight:700; font-size:18px; }
+  #lamp { position:fixed; inset:0; background:#fff; z-index:99; display:none; }
+  body > #lamp.on { display:block !important; }
 </style>
 </head>
 <body>
   <video id="preview" autoplay playsinline muted></video>
   <div id="revflash" class="hidden">Reversing</div>
+  <div id="lamp"></div>
 
   <div id="top" class="bar">
     <span class="dot" id="dot"></span>
@@ -308,11 +311,16 @@ function sendTilt() {
 }
 function measureTilt() {
   if (!ws || ws.readyState !== 1) return;
-  const got = [];
-  const feel = (e) => { const a = e.accelerationIncludingGravity; if (a && a.x != null) got.push([a.x, a.y, a.z]); if (got.length >= 25) done(); };
+  const got = []; let turning = false;
+  const feel = (e) => {
+    const a = e.accelerationIncludingGravity, r = e.rotationRate;
+    if (r && Math.hypot(r.alpha, r.beta, r.gamma) > 6) turning = true;                                 // a steady bend feels just as calm
+    if (a && a.x != null) got.push([a.x, a.y, a.z]);
+    if (got.length >= 25) done();
+  };
   const done = () => {
     removeEventListener("devicemotion", feel); clearTimeout(limit);
-    if (got.length < 5) return;
+    if (got.length < 5 || turning) return;
     const mean = [0, 1, 2].map((i) => got.reduce((s, g) => s + g[i], 0) / got.length);
     if (got.some((g) => Math.hypot(g[0] - mean[0], g[1] - mean[1], g[2] - mean[2]) > .6)) return;      // it's moving
     if (up && Math.hypot(up[0] - mean[0], up[1] - mean[1], up[2] - mean[2]) < .1) return;             // no news
@@ -346,7 +354,7 @@ function feelBend(a, turn, now) {
   if (now - bend.since < 500) return;
   const m = bend.v.map((x) => x / bend.n), n = bend.n, w = Math.hypot(m[3], m[4], m[5]) * Math.PI / 180; bend = null;
   const g = Math.hypot(...up), u = up.map((x) => x / g), flat = Math.hypot(u[1], u[0]);      // the car's right: across both "up" and where the camera looks
-  if (n < 10 || w < .5 || flat < .3) return;
+  if (n < 10 || w < .5 || flat < .3 || curFacing === "user") return;
   send({ type:"turn", w:Math.round(w * 100) / 100, a:Math.round(((m[0] - up[0]) * u[1] - (m[1] - up[1]) * u[0]) / flat * 100) / 100 });
 }
 function watchRoad() {
@@ -462,7 +470,17 @@ function watchTrack() {
 function watchLater() { setState("Camera busy. Trying again…", "warn");
   setTimeout(() => restream().then(() => setState("Sending video", "live")).catch(watchLater), 3000); }
 
+// The flash points forward. Reversing with the headlights on, the screen is the light: white, and the app makes it full brightness.
+let lampOn = false;
+function lamp() {
+  const on = desiredTorch && (gear >= 6 || lookingBack) && !!ws && ws.readyState === 1;
+  if (on === lampOn) return;
+  lampOn = on; document.getElementById("lamp").classList.toggle("on", on);
+  if (window.rcPhone) rcPhone.light(on);
+}
+setInterval(lamp, 1000);                     // off again when the laptop is gone
 function updateWant() {
+  lamp();
   // Gears 6-8 are reverse -> front camera (faces rearward on the car).
   wantFacing = lookingBack || (reverseCam && gear >= 6) ? "user" : "environment";
   clearTimeout(switchTimer);

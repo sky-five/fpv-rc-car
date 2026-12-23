@@ -115,7 +115,11 @@ class Page:
             except RuntimeError as e:         # page still loading
                 last = e
             await asyncio.sleep(0.1)
-        raise AssertionError(f"never happened: {what} {last}")
+        try:
+            state = await self.js("typeof look==='undefined' ? '' : JSON.stringify({look,eyes,gliding,now:performance.now(),hidden:document.hidden,video:[v.videoWidth,v.videoHeight,v.readyState],box:v.getBoundingClientRect(),toast:$('toast').textContent})")
+        except Exception as e:
+            state = e
+        raise AssertionError(f"never happened: {what} {last} {state}")
 
     async def shot(self, path):
         r = await self.cmd("Page.captureScreenshot", format="png")
@@ -126,7 +130,8 @@ class Page:
 async def browser(session, tmp, port, url, *flags):
     p = subprocess.Popen([EDGE, "--headless=new", f"--remote-debugging-port={port}", "--window-size=1600,900",
                           f"--user-data-dir={tmp}/b{port}", "--no-first-run", "--ignore-certificate-errors",
-                          "--autoplay-policy=no-user-gesture-required", *flags, url],
+                          "--autoplay-policy=no-user-gesture-required", "--disable-backgrounding-occluded-windows",
+                          "--disable-renderer-backgrounding", "--disable-features=CalculateNativeWinOcclusion", *flags, url],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(80):
         try:
@@ -201,12 +206,16 @@ async def main(shots):
                 for _ in range(3): await wheel.press(5)
                 await ui.until("$('gear').textContent==='R1'", "left paddle down to reverse")
                 await ph.until("curFacing==='user'", "phone flips to the rear view")
+                await ph.js("window.rcPhone={light:(on)=>{window.lampSaid=on}}; dim(true)"); await ui.js("set('headlights',true)")
+                await ph.until("lampSaid===true && document.elementFromPoint(50,50).id==='lamp'", "headlights on: the dark phone turns bright white in reverse")
+                await ui.js("set('headlights',false)"); await ph.until("lampSaid===false && getComputedStyle(document.getElementById('lamp')).display==='none'", "headlights off: dark again")
+                await ui.js("set('headlights',true)"); await ph.until("lampSaid===true", "and on")
                 await wheel.axis(1, -1); await ui.until("tele.escOff===-175", "R1 is 35%")
                 await wheel.press(5)
                 await ui.until("$('gear').textContent==='R2' && tele.escOff===-250", "R2 is faster: 50%")
                 await wheel.axis(1, 1)
                 for _ in range(2): await wheel.press(4)
-                await ph.until("curFacing==='environment'", "and back to the front view")
+                await ph.until("curFacing==='environment' && lampSaid===false", "and back to the front view, screen dark"); await ui.js("set('headlights',false)"); await ph.js("dim(false)")
                 await wheel.axis(1, -1); await wheel.press(4)
                 await ui.until("/Lift off/.test($('toast').textContent)", "refuses 1st gear with the gas down, and says why")
                 await wheel.axis(1, 1)
@@ -255,8 +264,8 @@ async def main(shots):
                 await wheel.press(4); await ph.until("feeling && gear===1", "in gear: the phone feels the road"); n = pushes()
                 await ph.js("""window.shake=setInterval(()=>{const e=new Event('devicemotion'); e.accelerationIncludingGravity={x:Math.random()*12-6,y:9.8+Math.random()*12-6,z:0}; dispatchEvent(e)},16); 0""")
                 await asyncio.sleep(1.2); assert pushes() - n > 15, pushes() - n; print("  ok    bumps reach the steering wheel")
-                await ph.js("clearInterval(shake); 0"); await wheel.axis(0, .1); await asyncio.sleep(1); s = await ui.js("tele.steer") / 1000      # a steady bend, turning circle 3.2 m
-                await ph.js("up=[0,9.81,0]; window.shake=setInterval(()=>{const e=new Event('devicemotion'); e.accelerationIncludingGravity={x:%f,y:9.81,z:0}; e.rotationRate={alpha:0,beta:114.6,gamma:0}; dispatchEvent(e)},16); 0" % (1.5 * 4 / s))
+                await ph.js("clearInterval(shake); 0"); await wheel.axis(0, .1); await asyncio.sleep(1); lock = await ui.js("tele.steer") / 1000      # a steady bend, turning circle 3.2 m
+                await ph.js("up=[0,9.81,0]; window.shake=setInterval(()=>{const e=new Event('devicemotion'); e.accelerationIncludingGravity={x:%f,y:9.81,z:0}; e.rotationRate={alpha:0,beta:114.6,gamma:0}; dispatchEvent(e)},16); 0" % (1.5 * 4 / lock))
                 await ui.until("S.guide_turn>=310 && S.guide_turn<=330", "guide lines learn the car's real turning circle", 14)
                 await ui.js("set('guide_turn',200)"); await ui.until("S.guide_learn===false", "set by hand: learning stops"); await wheel.axis(0, 0)
                 await ph.js("clearInterval(shake); send({type:'hit',g:4.2})"); await ui.until("/Hit! 4.2 g/.test($('toast').textContent)", "a crash is announced")

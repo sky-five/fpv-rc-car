@@ -17,6 +17,7 @@ FLAG_TRIM_L = 0x02     # d-pad left: nudge steering trim left
 FLAG_TRIM_R = 0x04     # d-pad right: nudge steering trim right
 FLAG_TRIM_RST = 0x08   # d-pad down: reset steering trim
 FLAG_HEARD = 0x10      # the laptop hears the car. Missing for a while: the car joins the WiFi again (3.0.6+)
+FLAG_BYE = 0x20        # the laptop's app is closing: silence from now on is normal (3.0.8+)
 
 # Gear codes: 0 neutral, 1-5 forward, 6-8 reverse R1 (slowest) to R3.
 REVERSE_GEARS = (6, 7, 8)
@@ -38,10 +39,10 @@ def pack_drive(seq, steer, drive, brake, handbrake, gear, flags, version=DRIVE_V
                        steer, drive, brake, handbrake, gear, flags)
 
 
-def pack_neutral(seq):
+def pack_neutral(seq, flags=0):
     """All-neutral packet: used on shutdown, when the wheel is unplugged, and as
     the discovery probe (the car answers any valid packet with telemetry)."""
-    return pack_drive(seq, 0, 0, 0, 0, 0, 0, version=1)          # every firmware understands 1
+    return pack_drive(seq, 0, 0, 0, 0, 0, flags, version=1)          # every firmware understands 1
 
 
 # --- Telemetry: car -> laptop, 10 Hz, sent to whoever sent the last control packet
@@ -53,6 +54,7 @@ TELE_FMT = TELE_FMT_V4 + "hB3B"             # firmware 3+: real steering output,
 TELE_SIZE = struct.calcsize(TELE_FMT)
 TELE_SIZES = {3: struct.calcsize(TELE_FMT_V3), 4: struct.calcsize(TELE_FMT_V4), 5: TELE_SIZE}
 BIT_ARMED, BIT_TESTING, BIT_SETUP_WIFI, BIT_CHECKING = 1, 2, 4, 8
+BIT_STURDY = 16        # always sends at the sturdiest WiFi speed (3.0.8+)
 
 DRV_NAMES = {0: "neutral", 1: "forward", 2: "braking", 3: "rev-armed", 4: "reverse"}
 DRV_CODES = {0: "N", 1: "F", 2: "B", 3: "x", 4: "R"}
@@ -105,7 +107,7 @@ def parse_telemetry(data):
     if data[1] >= 5:
         out["steerOff"], bits, *fw = struct.unpack_from("<hB3B", data, TELE_SIZES[4])
         out.update(armed=bool(bits & BIT_ARMED), testing=bool(bits & BIT_TESTING),
-                   setupWifi=bool(bits & BIT_SETUP_WIFI), checking=bool(bits & BIT_CHECKING),
+                   setupWifi=bool(bits & BIT_SETUP_WIFI), checking=bool(bits & BIT_CHECKING), sturdy=bool(bits & BIT_STURDY),
                    fw=".".join(map(str, fw)))
     return out
 

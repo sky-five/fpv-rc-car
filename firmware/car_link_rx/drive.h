@@ -22,7 +22,7 @@ struct DrivePacket {
 };
 #pragma pack(pop)
 
-enum : uint8_t { FLAG_HB = 1, FLAG_TRIM_L = 2, FLAG_TRIM_R = 4, FLAG_TRIM_RST = 8, FLAG_HEARD = 16 };
+enum : uint8_t { FLAG_HB = 1, FLAG_TRIM_L = 2, FLAG_TRIM_R = 4, FLAG_TRIM_RST = 8, FLAG_HEARD = 16, FLAG_BYE = 32 };
 static const uint8_t DRIVE_MAGIC = 0xA5;
 
 // ---- settings kept on the car, changed from its web page ----
@@ -91,6 +91,7 @@ class Drive {
   uint16_t pps = 0;
   uint32_t lost = 0;
   bool armed = false;
+  bool bye = false;            // the laptop said goodbye: it isn't lost, it's off
   int steerUs = CENTER, escUs = NEUTRAL;
 
   void packet(const DrivePacket& p, uint32_t now, bool sameSender) {
@@ -99,6 +100,7 @@ class Drive {
     last = p; lastMs_ = now; got_ = true; count_++;
     if (abs(p.drive) <= THRESHOLD) armed = true;
     if (p.flags & FLAG_HEARD) { twoWay_ = true; heardMs_ = now; }
+    bye = p.flags & FLAG_BYE;
   }
 
   bool live(uint32_t now) const { return got_ && now - lastMs_ < FAILSAFE_MS; }

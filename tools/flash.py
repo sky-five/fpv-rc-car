@@ -99,7 +99,9 @@ def build():
                  f"and fill in the WiFi networks the car uses (the car must be able to join one!).")
     os.makedirs(BUILD, exist_ok=True)
     print(f"Building firmware {firmware_version()} ...")
-    r = subprocess.run([cli, "compile", "--fqbn", FQBN, "--warnings", "default",
+    options = os.path.join(SKETCH, "build_opt.h")           # changes how Arduino's own parts are built
+    fresh = [] if os.path.exists(BIN) and os.path.getmtime(BIN) > os.path.getmtime(options) else ["--clean"]
+    r = subprocess.run([cli, "compile", "--fqbn", FQBN, "--warnings", "default", *fresh,
                         "--output-dir", BUILD, SKETCH])
     if r.returncode != 0 or not os.path.exists(BIN):
         sys.exit("Build failed — nothing was sent to the car.")

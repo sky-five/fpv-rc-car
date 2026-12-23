@@ -1,6 +1,7 @@
 // Runs the car's real driving code (firmware/car_link_rx/drive.h) on this PC, in simulated time.
 // Built and run by tests/test_firmware.py.
 #include "../firmware/car_link_rx/drive.h"
+#include "../firmware/car_link_rx/quiet.h"
 #include <stdio.h>
 
 static int failures = 0;
@@ -91,6 +92,25 @@ int main() {
     r.run(300000); CHECK("and doesn't get used to it", !r.d.heard(r.t));
     r.p.flags = FLAG_HEARD; r.run(60); CHECK("both again", r.d.heard(r.t));
     r.sending = false; r.run(2000); CHECK("silence is not heard", !r.d.heard(r.t)); }
+
+  { Rig r; r.run(100); r.p.flags = FLAG_BYE; r.run(40); CHECK("hears the goodbye", r.d.bye); r.p.flags = 0; r.run(40); CHECK("and the next hello", !r.d.bye); }
+
+  { // the laptop goes silent
+    struct Q { Quiet q; uint32_t t = 100000, joined = 5000; bool here = true, unheard = false, seen = true, may = true;
+      int run(uint32_t ms, QuietDo want) {               // ms until it does something; -1: nothing. want: what it should be
+        for (uint32_t i = 0; i < ms; i += 10, t += 10) { QuietDo d = q.step(t, joined, here, unheard, seen, may); if (d != QUIET_WAIT) { joined = t; return d == want ? (int)i : -2; } }
+        return -1; } };
+    { Q q; CHECK("all well: does nothing", q.run(600000, QUIET_REJOIN) == -1);
+      q.here = false; q.unheard = true; int ms = q.run(60000, QUIET_RADIO); CHECK("can't make itself heard: radio restart within 2 s", ms >= 1400 && ms <= 2000); }
+    { Q q; q.run(1000, QUIET_WAIT); q.here = false; int ms = q.run(60000, QUIET_REJOIN); CHECK("silence: joins again", ms >= 2900 && ms <= 3100);
+      ms = q.run(60000, QUIET_RADIO); CHECK("still silent: radio restart", ms >= 5900 && ms <= 6100);
+      q.may = false; ms = q.run(60000, QUIET_REJOIN); CHECK("then patiently", ms >= 29900); ms = q.run(200000, QUIET_REJOIN); CHECK("and more so", ms >= 119900); }
+    { Q q; q.run(1000, QUIET_WAIT); q.here = q.may = false; CHECK("app closed: joins again", q.run(60000, QUIET_REJOIN) > 0); CHECK("but no restart", q.run(60000, QUIET_REJOIN) > 0); }
+    { Q q; q.run(1000, QUIET_WAIT); q.here = q.may = false; for (int i = 0; i < 5; i++) q.run(200000, QUIET_REJOIN);
+      q.may = q.unheard = true; CHECK("app opened again: time to say hello", q.run(1000, QUIET_RADIO) == -1);
+      q.here = true; q.unheard = false; CHECK("met", q.run(1000, QUIET_WAIT) == -1); }
+    { Q q; q.run(1000, QUIET_WAIT); q.here = false; q.unheard = true; q.t = 0xFFFFFC00u; q.q.since = q.q.muteMs = q.t; q.joined = q.t - 9000; int ms = q.run(60000, QUIET_RADIO); CHECK("clock wrap", ms >= 1400 && ms <= 2000); }
+    { Q q; q.seen = q.here = false; q.joined = q.t; CHECK("never met a laptop: every two minutes", q.run(110000, QUIET_REJOIN) == -1); } }
 
   { Rig r; r.run(100); r.t = 0xFFFFFF00u; r.sending = true; r.d.packet(r.p, r.t, true); r.set(2, 400); r.run(100); r.set(2, 0); r.run(100); r.set(2, 400); r.run(900);
     CHECK("clock wrapping after 49 days", r.o.escUs == 1700); }

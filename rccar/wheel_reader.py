@@ -309,7 +309,7 @@ class EventLogger:
     bursts, telemetry stalls/gaps, late sends, car found/lost, wheel lost...).
     """
     COLS = ["wall", "t_ms", "event", "rssi", "pps", "lost", "dlost",
-            "link", "drv", "gear", "tele_gap_ms", "send_jit_ms", "reset", "heap", "note"]
+            "link", "drv", "gear", "tele_gap_ms", "send_jit_ms", "reset", "heap", "note", "tx", "esc"]
 
     def __init__(self, path):
         self.path = path
@@ -319,11 +319,11 @@ class EventLogger:
         self._last_flush = time.perf_counter()
 
     def write(self, t_ms, event, rssi="", pps="", lost="", dlost="", link="",
-              drv="", gear="", tele_gap_ms="", send_jit_ms="", reset="", heap="", note=""):
+              drv="", gear="", tele_gap_ms="", send_jit_ms="", reset="", heap="", note="", tx="", esc=""):
         gap = f"{tele_gap_ms:.0f}" if tele_gap_ms != "" else ""
         jit = f"{send_jit_ms:.1f}" if send_jit_ms != "" else ""
         self.w.writerow([f"{time.time():.3f}", f"{t_ms:.1f}", event, rssi, pps, lost,
-                         dlost, link, drv, gear, gap, jit, reset, heap, note])
+                         dlost, link, drv, gear, gap, jit, reset, heap, note, tx, esc])
         now = time.perf_counter()
         if now - self._last_flush > 1.0:
             self.f.flush()
@@ -626,7 +626,7 @@ def main():
                     logger.write(t_ms, "tele", rssi=t["rssi"], pps=t["pps"], lost=t["lost"],
                                  dlost=dlost, link=int(t["link"]), drv=t["drv"], gear=t["gear"],
                                  tele_gap_ms=gap, send_jit_ms=last_send_jit,
-                                 reset=t["reset"], heap=t["heap"])
+                                 reset=t["reset"], heap=t["heap"], tx=t.get("tx", ""), esc=t["escOff"])
                     if prev_lost is not None and t["lost"] < prev_lost:
                         logger.write(t_ms, "car_reboot", rssi=t["rssi"], reset=t["reset"],
                                      heap=t["heap"], note=f"reset_reason={t['reset']}" + protocol.health_note(t))
@@ -712,7 +712,7 @@ def main():
         if finder.ip:
             for _ in range(3):
                 try:
-                    sock.sendto(protocol.pack_neutral(seq), (finder.ip, config.CAR_UDP_PORT))
+                    sock.sendto(protocol.pack_neutral(seq, protocol.FLAG_BYE), (finder.ip, config.CAR_UDP_PORT))
                 except OSError:
                     pass
                 seq += 1

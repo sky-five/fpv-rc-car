@@ -13,10 +13,10 @@
 // Driving runs in its own task that outranks everything else here, so the screen, the web page and
 // WiFi troubles can't delay it.
 
-#define FW_VERSION "3.0.7"
+#define FW_VERSION "3.0.8"
 #define FW_MAJOR 3
 #define FW_MINOR 0
-#define FW_PATCH 7
+#define FW_PATCH 8
 
 #include <WiFi.h>
 #include <ArduinoOTA.h>
@@ -29,7 +29,7 @@
 #include "drive.h"
 #include "pulse.h"
 
-struct DriveStatus { bool live, armed, testing; uint8_t gear, state; uint16_t pps; int escUs; bool heard; };
+struct DriveStatus { bool live, armed, testing; uint8_t gear, state; uint16_t pps; int escUs; bool heard, bye; };
 
 #include "store.h"
 #include "net.h"
@@ -89,7 +89,7 @@ static void sendTelemetry(int fd, const sockaddr_in& to, uint32_t now) {
   t.dips = sinceOn.dips; t.power = (uint8_t)dipPower(); t.wifiDrops = sinceOn.wifiDrops; t.wifiReason = sinceOn.wifiReason;
   t.txDbm = (int8_t)((int)txPower / 4); t.upSec = now / 1000;
   t.steerOff = (int16_t)(drive.steerUs - Drive::CENTER);
-  t.bits = (uint8_t)((drive.armed ? 1 : 0) | (drive.testing(now) ? 2 : 0) | (setupOn ? 4 : 0) | (otaPendingVerify ? 8 : 0));
+  t.bits = (uint8_t)((drive.armed ? 1 : 0) | (drive.testing(now) ? 2 : 0) | (setupOn ? 4 : 0) | (otaPendingVerify ? 8 : 0) | (netRate ? 16 : 0));
   t.fw[0] = FW_MAJOR; t.fw[1] = FW_MINOR; t.fw[2] = FW_PATCH;
   sendto(fd, &t, sizeof(t), MSG_DONTWAIT, (const sockaddr*)&to, sizeof(to));
 }
@@ -101,8 +101,7 @@ static int openSocket() {
   a.sin_family = AF_INET; a.sin_port = htons(UDP_PORT); a.sin_addr.s_addr = INADDR_ANY;
   timeval wait = { 0, 5000 };
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
-  // Our answers take WiFi's "voice" lane. The normal one sends bundles that the hotspot must confirm, and that
-  // jammed for 1.3 s at a time: we heard the laptop, but it heard nothing. The voice lane never bundles.
+  // Our answers take WiFi's "voice" lane: they go before the camera's video.
   int voice = 6 << 5;
   setsockopt(fd, IPPROTO_IP, IP_TOS, &voice, sizeof(voice));
   if (bind(fd, (sockaddr*)&a, sizeof(a)) < 0) { close(fd); return -1; }
@@ -150,7 +149,7 @@ static void driveTask(void*) {
     if (o.servoOn && !hold) steerServo.write(o.steerUs); else steerServo.rest();
 
     portENTER_CRITICAL(&mux);
-    shared = { drive.live(now), drive.armed, drive.testing(now), drive.last.gear, (uint8_t)drive.state, drive.pps, hold ? Drive::NEUTRAL : o.escUs, drive.heard(now) };
+    shared = { drive.live(now), drive.armed, drive.testing(now), drive.last.gear, (uint8_t)drive.state, drive.pps, hold ? Drive::NEUTRAL : o.escUs, drive.heard(now), drive.bye };
     if (drive.trimChanged) { drive.trimChanged = false; trimNow = drive.s.trim; trimMoved = true; }
     portEXIT_CRITICAL(&mux);
 
@@ -297,7 +296,7 @@ void loop() {
   if (d.live && d.gear) gearMs = now ? now : 1;
   netInGear = gearMs && now - gearMs < 10000;
   bool busy = updatePct >= 0 || otaPendingVerify || setupOn || (webUsedMs && now - webUsedMs < 30000);
-  if (up && still && !busy) netQuiet(now, d.heard, quietMs != 0);
+  if (up && still && !busy) netQuiet(now, d.heard, quietMs != 0, d.bye);
 
   // a healthy minute forgives crashes; three without a dip give some motor power back
   static uint32_t easedMs = 0;
