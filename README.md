@@ -14,7 +14,7 @@ Select reverse and the view flips to the phone's rear-facing camera.
    (No app on that phone? Scan the code on the laptop's screen.)
 
 Right paddle = gear up, left paddle = gear down, both = neutral. There are five forward gears and
-three slow reverse gears. Close the window to stop.
+two reverse gears: R1 slow, R2 faster. Close the window to stop.
 
 ![What each wheel button does](docs/wheel.png)
 

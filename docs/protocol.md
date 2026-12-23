@@ -17,7 +17,7 @@ All multi-byte fields are little-endian, structs are packed. Sources of truth:
 | drive | i16 | −1000 … +1000, negative only in reverse gears. Version 2: exact motor power. Version 1: the car still multiplies by gear/5 (forward), 0.5 (gear 6) or 1 (gear 7) |
 | brake | u16 | 0 … 1000 |
 | handbrake | u16 | always 0 since December 2026 |
-| gear | u8 | 0 N · 1–5 forward · 6–8 reverse R1–R3 (version 1: 6 and 7) |
+| gear | u8 | 0 N · 1–5 forward · 6 and 7 reverse R1 and R2 (firmware 3 also accepts 8) |
 | flags | u8 | `0x01` unused · `0x02` trim left · `0x04` trim right · `0x08` trim reset |
 
 The car treats any valid packet as "the controller is here": it resets the

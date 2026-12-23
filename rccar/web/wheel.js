@@ -85,7 +85,7 @@ function said(text) { $("said").textContent = text; show("said", true); clearTim
 on("said", (d) => said(d.text));
 
 // ---------------------------------------------------------------- quick menu, driven by the wheel's D-pad
-const MENU = ["top_speed", "reverse_top", "slow_mode", "TRIM", "steer_sens", "wheel_force", "zoom", "brightness", "headlights", "guides", "quality", "hud"];
+const MENU = ["top_speed", "reverse_slow", "reverse_fast", "slow_mode", "TRIM", "steer_sens", "wheel_force", "zoom", "brightness", "headlights", "guides", "quality", "hud"];
 let menuAt = 0, menuOpen = false, menuTimer, menuHold;
 function openMenu(open) {
   if (open && !META) return;

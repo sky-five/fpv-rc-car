@@ -266,15 +266,14 @@ class DrivingTests(unittest.TestCase):
         seen = []
         for _ in range(9):
             r.press(DOWN); seen.append(r.out[4])
-        self.assertEqual(seen, [4, 3, 2, 1, 0, 6, 7, 8, 8])
+        self.assertEqual(seen, [4, 3, 2, 1, 0, 6, 7, 7, 7])
 
-    def test_three_slow_reverse_gears(self):
+    def test_two_reverse_gears(self):
         r, power = self.r, []
         r.press(DOWN); r.pedal(gas=1); power.append(r.out[1])
-        for _ in range(2):
-            r.press(DOWN); power.append(r.out[1])
-        self.assertEqual((r.out[4], power), (8, [-140, -227, -350]))
-        r.pedal(gas=0.5); self.assertTrue(-200 < r.out[1] < -150)
+        r.press(DOWN); power.append(r.out[1])
+        self.assertEqual((r.out[4], power), (7, [-350, -500]))
+        r.pedal(gas=0.5); self.assertTrue(-280 < r.out[1] < -220)
 
     def test_neutral_never_drives_and_gas_blocks_leaving_it(self):
         r = self.r
@@ -330,7 +329,7 @@ class SettingsTests(unittest.TestCase):
 
     def test_speed_limits(self):
         r = self.r
-        self.s.update(top_speed=40, reverse_top=100)
+        self.s.update(top_speed=40, reverse_slow=40)
         r.press(UP); r.pedal(gas=1); self.assertEqual(r.out[1], 80)          # 1st of 5 gears
         for _ in range(4): r.press(UP)
         self.assertEqual(r.out[1], 400)
@@ -359,7 +358,7 @@ class SettingsTests(unittest.TestCase):
         r.press(UP); self.assertEqual(r.out[4], 5)
         r.press(UP); self.assertEqual(r.out[4], 5)
         r.press(DOWN); self.assertEqual(r.out[4], 0)
-        r.press(DOWN); self.assertEqual(r.out[4], 8)
+        r.press(DOWN); self.assertEqual(r.out[4], 6)
 
     def test_switching_gearbox_mid_gear_goes_to_neutral(self):
         r = self.r; r.press(UP); r.press(UP); r.pedal(gas=1)

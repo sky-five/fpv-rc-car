@@ -60,7 +60,7 @@
   board's button. Telemetry v4. Fixed: a re-learned button took up to 2 s to save.
 - **2026-12-23 — firmware 3.0, wheel cockpit, app 2.0.** Car: driving in its own task, web page, WiFi setup
   from a phone, history, menu on the board's button, 60× finer motor and steering signal. Laptop: picture of
-  the wheel with every button's job, quick menu, look-around, guide lines, photos, recordings, three slow
+  the wheel with every button's job, quick menu, look-around, guide lines, photos, recordings, two
   reverse gears, force and steering stop on Fanatec wheels; the handbrake is gone. Phone: draws nothing
   while driving, restarts itself on a new WiFi.
   - 3.0.0 froze within 20 s: the core's I2C driver waits forever when a more urgent task interrupts it. Safe

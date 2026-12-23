@@ -34,8 +34,8 @@ ACTIONS = {
     "guides": "Guide lines", "hud": "Hide dashboard", "photo": "Take a photo", "record": "Record video",
 }
 NAV = {"nav_left": (-1, 0), "nav_right": (1, 0), "nav_up": (0, 1), "nav_down": (0, -1)}
-# How much of the reverse speed setting each reverse gear can reach.
-REVERSE_SHARE = {6: 0.4, 7: 0.65, 8: 1.0}
+# Reverse gear -> the setting with its power. Below about 25 % this car's motor doesn't turn.
+REVERSE = {6: "reverse_slow", 7: "reverse_fast"}
 LOOK_DEADZONE = 0.15
 
 
@@ -260,14 +260,14 @@ def read_button(b, devs):
 
 
 class Gearbox:
-    """Sequential gears for paddles: R3 <- R2 <- R1 <- N -> 1 -> 2 -> 3 -> 4 -> 5, or R N D."""
+    """Sequential gears for paddles: R2 <- R1 <- N -> 1 -> 2 -> 3 -> 4 -> 5, or R N D."""
 
     def __init__(self):
         self.gear = 0
 
     @staticmethod
     def sequence(s):
-        return [8, 0, 5] if s["gearbox"] == "auto" else [8, 7, 6, 0, 1, 2, 3, 4, 5]
+        return [6, 0, 5] if s["gearbox"] == "auto" else [7, 6, 0, 1, 2, 3, 4, 5]
 
     def shift(self, step, gas, s):
         """step +1/-1. Returns a message for the driver if the shift was refused."""
@@ -360,8 +360,8 @@ class Mapper:
     def power_limit(self, gear):
         """The most power this gear may use, 0..1."""
         s = self.s
-        if gear in REVERSE_SHARE:
-            return s["reverse_top"] / 100 * REVERSE_SHARE[gear]
+        if gear in REVERSE:
+            return s[REVERSE[gear]] / 100
         top = min(s["top_speed"], s["slow_speed"]) if s["slow_mode"] else s["top_speed"]
         return top / 100 * gear / 5
 

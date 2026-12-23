@@ -31,8 +31,8 @@ def _choice(key, label, default, options, help=""):
 SCHEMA = [
     {"tab": "driving", "title": "Speed", "items": [
         _slider("top_speed", "Top speed", 100, 10, 100, 5, "%", "Limits every forward gear."),
-        _slider("reverse_top", "Reverse speed", 35, 10, 100, 5, "%",
-                "Top speed of R3. R1 and R2 are slower, for careful parking."),
+        _slider("reverse_slow", "Reverse R1", 35, 20, 100, 5, "%", "Slow, for parking. Too low and the motor won't turn."),
+        _slider("reverse_fast", "Reverse R2", 50, 20, 100, 5, "%", "The faster reverse gear."),
         _toggle("slow_mode", "Slow mode", False, "A quick speed limit you can switch from the wheel."),
         _slider("slow_speed", "Slow mode speed", 40, 10, 80, 5, "%"),
         _choice("throttle_curve", "Gas pedal feel", "normal",
@@ -118,13 +118,13 @@ SCHEMA = [
 
 PRESETS = {
     "beginner": {"label": "Beginner", "help": "Slow and forgiving", "values": {
-        "top_speed": 35, "reverse_top": 25, "throttle_curve": "gentle", "throttle_ramp": 0.8,
+        "top_speed": 35, "reverse_slow": 35, "reverse_fast": 40, "throttle_curve": "gentle", "throttle_ramp": 0.8,
         "steer_expo": 40, "steer_limit": 80}},
     "normal": {"label": "Normal", "help": "Everyday driving", "values": {
-        "top_speed": 100, "reverse_top": 35, "throttle_curve": "normal", "throttle_ramp": 0,
+        "top_speed": 100, "reverse_slow": 35, "reverse_fast": 50, "throttle_curve": "normal", "throttle_ramp": 0,
         "steer_expo": 0, "steer_limit": 100}},
     "sport": {"label": "Sport", "help": "Fast reactions", "values": {
-        "top_speed": 100, "reverse_top": 60, "throttle_curve": "sharp", "throttle_ramp": 0,
+        "top_speed": 100, "reverse_slow": 40, "reverse_fast": 70, "throttle_curve": "sharp", "throttle_ramp": 0,
         "steer_expo": 0, "steer_limit": 100}},
 }
 

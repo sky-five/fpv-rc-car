@@ -108,7 +108,7 @@ only once it stands still.
 
 - **Laptop goes quiet:** after 250 ms hold everything, 350 ms later motor neutral and wheels straight.
   After 1.5 s of silence the gas has to be released before it moves again.
-- **Gears:** 0 neutral, 1–5 forward, 6–8 reverse R1–R3. From a version 2 laptop, `drive` is the exact
+- **Gears:** 0 neutral, 1–5 forward, 6 and 7 reverse R1 and R2 (8 also works). From a version 2 laptop, `drive` is the exact
   motor power; the gear only gives the direction.
 - **Reverse:** brushed-ESC style: a 120 ms tap back, an 80 ms pause, then reverse engages.
 - **Brake after reverse or a stop** is ignored until you drive forward again: on a brushed ESC,

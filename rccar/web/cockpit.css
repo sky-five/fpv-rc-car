@@ -63,7 +63,7 @@ button.quiet:hover { color:var(--ink); }
 
 /* quick menu */
 #menu { z-index:4; position:fixed; right:20px; top:50%; transform:translateY(-50%); width:350px; background:#0b0f12; border-radius:16px; padding:18px; }
-#menu ul { list-style:none; margin:10px 0; padding:0; } #menu li { display:flex; justify-content:space-between; gap:12px; padding:9px 12px; border-radius:8px; font-size:17px; cursor:pointer; }
+#menu ul { list-style:none; margin:10px 0; padding:0; } #menu li { display:flex; justify-content:space-between; gap:12px; padding:7px 12px; border-radius:8px; font-size:17px; cursor:pointer; }
 #menu li b { font-variant-numeric:tabular-nums; } #menu li.at { background:var(--accent); color:var(--accent-ink); }
 #carpage { width:100%; height:calc(100vh - 150px); border:0; border-radius:12px; background:#0b0f12; }
 
