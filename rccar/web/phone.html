@@ -96,7 +96,7 @@ let selectedBackId = null, savedLensLabel = null;           // ids can change be
 try { selectedBackId = localStorage.getItem("rc_back_lens");
       savedLensLabel = localStorage.getItem("rc_back_lens_label"); } catch (e) {}
 const IN_APP = new URLSearchParams(location.search).has("app");   // opened by the RC Car Camera app
-let desiredZoom = 1, desiredTorch = false, desiredFps = 30, reverseCam = true;
+let desiredTorch = false, desiredFps = 30, reverseCam = true;
 let gear = 0, lookingBack = false;
 
 // Camera follows the gear, but only once the wanted camera has been stable for
@@ -222,16 +222,12 @@ function updateCamLabel() {
   if (s.width) resEl.textContent = `${s.width}×${s.height}`;
 }
 
-// Apply zoom / torch to the live track (best effort) and report what's available.
+// Apply the torch to the live track (best effort) and report what's available. The laptop zooms.
 async function applyCam() {
   const track = localStream && localStream.getVideoTracks()[0];
   if (!track || !track.getCapabilities) return;
   const caps = track.getCapabilities();
   const adv = [];
-  if (caps.zoom && curFacing === "environment") {
-    const z = Math.max(caps.zoom.min, Math.min(caps.zoom.max, desiredZoom));
-    adv.push({ zoom: z });
-  }
   if ("torch" in caps) adv.push({ torch: !!desiredTorch });
   if (adv.length) { try { await track.applyConstraints({ advanced: adv }); } catch (e) {} }
 }
@@ -300,6 +296,31 @@ function connect() {
     else if (d.type === "cam" && d.lens) { lensSel.value = d.lens; lensSel.onchange(); }
   };
 }
+
+// How the camera is tilted, for the laptop's guide lines. Measured for a moment every few seconds, only at rest.
+let up = null;                                                     // which way is up, as the phone feels it
+function sendTilt() {
+  if (!up) return;
+  const o = ((screen.orientation && screen.orientation.angle) || 0) * Math.PI / 180, front = curFacing === "user", side = front ? -1 : 1;
+  const x = (up[0] * Math.cos(o) - up[1] * Math.sin(o)) * side, y = up[0] * Math.sin(o) + up[1] * Math.cos(o), z = up[2] * side;
+  const deg = (r) => Math.round(r * 1800 / Math.PI) / 10;
+  send({ type:"tilt", pitch:deg(Math.asin(Math.max(-1, Math.min(1, z / Math.hypot(x, y, z))))), roll:deg(Math.atan2(x, y)), front });
+}
+function measureTilt() {
+  if (!ws || ws.readyState !== 1) return;
+  const got = [];
+  const feel = (e) => { const a = e.accelerationIncludingGravity; if (a && a.x != null) got.push([a.x, a.y, a.z]); if (got.length >= 25) done(); };
+  const done = () => {
+    removeEventListener("devicemotion", feel); clearTimeout(limit);
+    if (got.length < 5) return;
+    const mean = [0, 1, 2].map((i) => got.reduce((s, g) => s + g[i], 0) / got.length);
+    if (got.some((g) => Math.hypot(g[0] - mean[0], g[1] - mean[1], g[2] - mean[2]) > .6)) return;      // it's moving
+    if (up && Math.hypot(up[0] - mean[0], up[1] - mean[1], up[2] - mean[2]) < .1) return;             // no news
+    up = mean; sendTilt();
+  };
+  const limit = setTimeout(done, 1500); addEventListener("devicemotion", feel);
+}
+setInterval(measureTilt, 4000);
 
 const phoneInfo = (i) => send({ type:"phoneinfo", ...i });       // called by the app
 function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
@@ -391,7 +412,7 @@ async function switchCamera(facing) {
 
 // Everything about the camera is set on the laptop (Settings > Video).
 async function applySettings(v) {
-  reverseCam = v.reverse_camera; desiredZoom = v.zoom; desiredTorch = v.headlights;
+  reverseCam = v.reverse_camera; desiredTorch = v.headlights;
   updateWant();
   if (v.quality !== curQuality || +v.fps !== desiredFps) {
     curQuality = v.quality; desiredFps = +v.fps;

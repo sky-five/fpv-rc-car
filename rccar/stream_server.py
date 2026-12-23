@@ -69,6 +69,7 @@ class Hub:
         self.exit_code = None
         self.stop = asyncio.Event()
         self.camcaps = {}                  # the phone's lenses and which one is in use
+        self.tilt = None                   # how the phone's camera is tilted
         self.battery = battery.CarBattery()
         self.gear = 0
         self.repeat = {}                   # wheel button held down -> its repeating task
@@ -389,6 +390,8 @@ async def ws_handler(request):
                           + (" (replaced an older one)" if replaced else ""), flush=True)
                 if role == "viewer":
                     hub.refresh_phone_urls()
+                    if hub.tilt:
+                        await hub.send(ws, hub.tilt)
                 elif role == "phone":
                     await hub.tell_gear()
                 await hub.send(ws, {"type": "settings", "values": hub.values})
@@ -396,7 +399,7 @@ async def ws_handler(request):
                     print("[video] phone + cockpit both here -> starting WebRTC", flush=True)
                     await hub.send_to("phone", {"type": "start"})
                 await hub.push_status()
-            elif t in ("offer", "answer", "ice", "cam", "camcaps", "phoneinfo"):
+            elif t in ("offer", "answer", "ice", "cam", "camcaps", "phoneinfo", "tilt"):
                 target = "viewer" if role == "phone" else "phone"
                 if t in ("offer", "answer"):
                     ok = hub.roles.get(target) is not None
@@ -404,6 +407,8 @@ async def ws_handler(request):
                           flush=True)
                 if t == "camcaps" and role == "phone":
                     hub.camcaps = data
+                elif t == "tilt" and role == "phone":
+                    hub.tilt = data
                 await hub.send_to(target, data)
             elif t == "menu" and local:
                 hub.open_menu(bool(data.get("open")))

@@ -117,7 +117,7 @@ def fanatec_profile(devs):
         "buttons": {**{a: {"dev": k, "btn": n - 1} for a, n in _FORMULA.items() if n <= len(base.buttons)},
                     "zoom_in": {"dev": k, "hat": 0, "dir": [0, 1]},
                     "zoom_out": {"dev": k, "hat": 0, "dir": [0, -1]}},
-        "look": {"dev": k, "x": 2, "y": 3},            # the left thumb stick
+        "look": {"dev": k, "x": 2, "y": 3, "flip": True},      # the left thumb stick; its left is positive
     }
 
 
@@ -384,7 +384,8 @@ class Mapper:
         def axis(a):
             v = d.axes[a] if a < len(d.axes) and d.moved(a) else 0.0
             return 0.0 if abs(v) < LOOK_DEADZONE else clamp((abs(v) - LOOK_DEADZONE) / 0.8, 0, 1) * (1 if v > 0 else -1)
-        self.look = (round(axis(b["x"]), 2), round(axis(b["y"]), 2)) if d else (0.0, 0.0)
+        right = -1 if b and b.get("flip") else 1
+        self.look = (round(axis(b["x"]) * right, 2) + 0.0, round(axis(b["y"]), 2)) if d else (0.0, 0.0)
 
     def power_limit(self, gear):
         """The most power this gear may use, 0..1."""

@@ -559,7 +559,8 @@ def main():
                     last_send_t = now
                     try:
                         version = 2 if tele and tele["ver"] >= 5 else 1
-                        sock.sendto(protocol.pack_drive(seq, *fields, version=version),
+                        heard = protocol.FLAG_HEARD if now - last_tele_time < 0.6 else 0
+                        sock.sendto(protocol.pack_drive(seq, *fields[:-1], fields[-1] | heard, version=version),
                                     (finder.ip, config.CAR_UDP_PORT))
                         if net_err:
                             log("net_ok")

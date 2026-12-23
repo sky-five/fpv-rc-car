@@ -16,6 +16,7 @@ FLAG_HB = 0x01         # not used any more
 FLAG_TRIM_L = 0x02     # d-pad left: nudge steering trim left
 FLAG_TRIM_R = 0x04     # d-pad right: nudge steering trim right
 FLAG_TRIM_RST = 0x08   # d-pad down: reset steering trim
+FLAG_HEARD = 0x10      # the laptop hears the car. Missing for a while: the car joins the WiFi again (3.0.6+)
 
 # Gear codes: 0 neutral, 1-5 forward, 6-8 reverse R1 (slowest) to R3.
 REVERSE_GEARS = (6, 7, 8)

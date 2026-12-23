@@ -88,7 +88,15 @@ SCHEMA = [
         _toggle("mirror", "Mirror left/right", False),
         _slider("brightness", "Brightness", 100, 50, 200, 5, "%"),
         _slider("contrast", "Contrast", 100, 50, 200, 5, "%"),
+        _toggle("look_flip", "Swap left and right when looking around", False),
+    ]},
+    {"tab": "video", "title": "Guide lines", "items": [
         _toggle("guides", "Guide lines", False, "Shows where the car will go, like a parking camera."),
+        _slider("guide_height", "Camera height", 20, 3, 80, 1, "cm", "From the floor to the phone's camera."),
+        _slider("guide_width", "Car width", 20, 5, 80, 1, "cm", "Outside of the wheels."),
+        _slider("guide_turn", "Tightest circle", 150, 30, 800, 10, "cm",
+                "How wide a full circle is with the wheel turned all the way. Bend too strong: raise it."),
+        _slider("guide_tilt", "Move the lines up or down", 0, -20, 20, 0.5, "°"),
     ]},
     {"tab": "display", "title": "Dashboard", "items": [
         _toggle("hud", "Show dashboard", True),
@@ -103,7 +111,10 @@ SCHEMA = [
     ]},
     {"tab": "display", "title": "Sound", "items": [
         _slider("engine_volume", "Engine sound", 0, 0, 100, 5, "%"),
-        _toggle("alarm", "Beep when the car connection drops", True),
+        _choice("chime", "Warning sound", "gong",
+                [("gong", "Soft gong"), ("notes", "Three notes"), ("bell", "Seat-belt bell"), ("beep", "Beep"), ("off", "Off")],
+                "Once, when the car is lost or something needs you. Pick one to hear it."),
+        _slider("chime_volume", "Warning volume", 40, 5, 100, 5, "%"),
         _toggle("voice", "Say warnings out loud", True, "Low battery, weak signal, lost connection."),
     ]},
     {"tab": "display", "title": "The car's battery", "items": [

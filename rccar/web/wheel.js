@@ -148,16 +148,34 @@ const LOOK_ZOOM = 1.7;
 on("look", ({ x, y }) => { look = x || y ? { x, y, z:LOOK_ZOOM } : { x:0, y:0, z:1 }; placeVideo(); });
 
 // ---------------------------------------------------------------- guide lines
+// Where the wheels will roll, worked out on the floor in metres and then drawn into the picture:
+// the car turns around a point beside its rear axle, and the phone measures how its camera is tilted.
+const VIEW = { Wide:106, Normal:67, Zoom:27 }, REAR_AXLE = .15;      // degrees across the long side; metres behind the camera
+function floorToPicture(x, y, cam) {                                 // x right, y ahead of the camera; null if behind it
+  const p = cam.pitch * Math.PI / 180, r = cam.roll * Math.PI / 180, f = Math.max(cam.w, cam.h) / 2 / Math.tan(cam.view * Math.PI / 360);
+  const deep = y * Math.cos(p) + cam.height * Math.sin(p); if (deep < .04) return null;
+  const a = f * x / deep, b = f * (cam.height * Math.cos(p) - y * Math.sin(p)) / deep;
+  return [cam.w / 2 + a * Math.cos(r) - b * Math.sin(r), cam.h / 2 + a * Math.sin(r) + b * Math.cos(r)];
+}
+function rolling(side, go, bend, axle) {                             // one wheel's place after rolling `go` metres
+  if (Math.abs(bend) < .001) return [side, go - axle];
+  const c = 1 / bend; return [c - (c - side) * Math.cos(bend * go), (c - side) * Math.sin(bend * go) - axle];
+}
 let gx = 0;
 function drawLines() {
   const on = S.guides && videoPlaying;
   show("lines", !!on);
   if (!on) return;
-  const g = status && status.car ? status.car.gear : 0, rear = S.reverse_camera && g >= 6;
-  const want = tele ? tele.steer / 1000 * (rear ? -1 : 1) : 0;
-  gx += (want - gx) * .35;
-  const curve = (side) => { const x0 = 50 + side * 27, x1 = 50 + side * 6 + gx * 34; return `M${x0} 100 Q${x0 - side * 11 + gx * 2} 72 ${x1} 52`; };
-  $("ln_l").setAttribute("d", curve(-1)); $("ln_r").setAttribute("d", curve(1));
+  const g = status && status.car ? status.car.gear : 0, back = tilt ? tilt.front : S.reverse_camera && g >= 6;
+  gx += ((tele ? tele.steer / 1000 : 0) - gx) * .35;
+  const lens = (camcaps.lenses || []).find((l) => l.id === camcaps.lens), half = S.guide_width / 200, axle = back ? -REAR_AXLE : REAR_AXLE;
+  const cam = { w:v.videoWidth, h:v.videoHeight, height:S.guide_height / 100, view:back ? VIEW.Normal : VIEW[lens && lens.name] || VIEW.Normal,
+    pitch:(tilt ? tilt.pitch : 0) + S.guide_tilt, roll:tilt ? tilt.roll : 0 };
+  const bend = gx / (S.guide_turn / 200) * (back ? -1 : 1), at = (side, go) => floorToPicture(...rolling(side, go, bend, axle), cam);
+  const path = (points) => points.filter(Boolean).map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join(" ");
+  const track = (side) => { const all = []; for (let d = .1; d <= 2.5 && Math.abs(bend * d) < 1.5; d += .1) all.push(at(side, d + Math.min(0, axle))); return path(all); };
+  $("ln_l").setAttribute("d", track(-half)); $("ln_r").setAttribute("d", track(half));
+  $("ln_t").setAttribute("d", [.5, 1, 2].filter((d) => Math.abs(bend * d) < 1.5).map((d) => path([at(-half, d + axle), at(half, d + axle)])).join(" "));   // half a metre, one, two
 }
 setInterval(() => { if (S.guides || !$("lines").classList.contains("hidden")) drawLines(); }, 33);
 

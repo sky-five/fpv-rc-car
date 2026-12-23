@@ -22,7 +22,7 @@ struct DrivePacket {
 };
 #pragma pack(pop)
 
-enum : uint8_t { FLAG_HB = 1, FLAG_TRIM_L = 2, FLAG_TRIM_R = 4, FLAG_TRIM_RST = 8 };
+enum : uint8_t { FLAG_HB = 1, FLAG_TRIM_L = 2, FLAG_TRIM_R = 4, FLAG_TRIM_RST = 8, FLAG_HEARD = 16 };
 static const uint8_t DRIVE_MAGIC = 0xA5;
 
 // ---- settings kept on the car, changed from its web page ----
@@ -98,9 +98,12 @@ class Drive {
     if (!got_ || now - lastMs_ > REARM_MS) armed = false;
     last = p; lastMs_ = now; got_ = true; count_++;
     if (abs(p.drive) <= THRESHOLD) armed = true;
+    if (p.flags & FLAG_HEARD) { twoWay_ = true; heardMs_ = now; }
   }
 
   bool live(uint32_t now) const { return got_ && now - lastMs_ < FAILSAFE_MS; }
+  // Does the laptop hear us too? It says so in every message. (Older laptop software doesn't: then hearing it must do.)
+  bool heard(uint32_t now) const { return live(now) && (!twoWay_ || now - heardMs_ < 1000); }
   bool parked() const { return escUs == NEUTRAL && parked_; }
   bool testing(uint32_t now) const { return testing_ && now - testMs_ < TEST_MS; }
   void startSteeringTest(uint32_t now) { if (parked()) { testing_ = true; testMs_ = now; } }
@@ -145,9 +148,9 @@ class Drive {
  private:
   enum Rvs : uint8_t { RVS_IDLE, RVS_TAP, RVS_GAP, RVS_ACTIVE };
   Rvs rvs_ = RVS_IDLE;
-  uint32_t rvsMs_ = 0, lastMs_ = 0, rateMs_ = 0, stepMs_ = 0, count_ = 0, testMs_ = 0;
+  uint32_t rvsMs_ = 0, lastMs_ = 0, rateMs_ = 0, stepMs_ = 0, count_ = 0, testMs_ = 0, heardMs_ = 0;
   uint32_t trimStepMs_ = 0, movedMs_ = 0, lockMs_ = 0;
-  bool got_ = false, parked_ = true, testing_ = false;
+  bool got_ = false, parked_ = true, testing_ = false, twoWay_ = false;
   bool padL_ = false, padR_ = false, padX_ = false;
   int heldUs_ = 0;
   DriveOut out_ = { CENTER, false, NEUTRAL };

@@ -226,14 +226,25 @@ async def main(shots):
                 await asyncio.sleep(0.2); await wheel.pad(0, -1); await ui.until("menuAt===2", "D-pad moves in the menu")
                 await wheel.pad(1, 0); await ui.until("S.reverse_slow===40 && tele.trim===0", "changes a value, and doesn't trim"); await shot("9-menu")
                 await wheel.pad(-1, 0); await wheel.press(24); await ui.until("!menuOpen", "menu closes")
-                await wheel.axis(2, 1); await ui.until("look.x===1 && /-35/.test(v.style.transform)", "thumb stick looks around"); await wheel.axis(2, 0)
+                await wheel.axis(2, 1); await ui.until("look.x===-1 && Math.abs(v.getBoundingClientRect().left)<2 && v.getBoundingClientRect().right>innerWidth*1.5", "thumb stick looks left, up to the picture's edge"); await wheel.axis(2, 0)
+                await ui.until("look.x===0", "and back"); await ui.js("window.w1=v.getBoundingClientRect().width; set('zoom',2)")
+                await ui.until("Math.abs(v.getBoundingClientRect().width/w1-2)<.01 && $('lines').style.width===v.style.width", "zoom, and the guide lines zoom along"); await ui.js("set('zoom',0.5)")
+                await ui.until("Math.abs(Math.min(v.getBoundingClientRect().width/innerWidth, v.getBoundingClientRect().height/innerHeight)-1)>=0 && v.getBoundingClientRect().height<=innerHeight+1", "zoomed out: the whole picture"); await ui.js("set('zoom',1)")
                 await wheel.press(4); await wheel.axis(1, -1); await ui.until("tele.escOff===100", "1st gear, full gas")
                 await wheel.press(7); await wheel.axis(1, 1); await asyncio.sleep(0.4)
                 await ui.until("tele.escOff===100 && $('gearsub').textContent==='holding speed'", "speed hold: keeps going without the gas"); await shot("11-hold")
                 await wheel.axis(5, -0.4); await ui.until("tele.escOff<=0 && $('gearsub').textContent!=='holding speed'", "the brake ends it"); await wheel.axis(5, 1)
                 await asyncio.sleep(0.4); assert await ui.js("tele.escOff") == 0, "stays off"
                 await wheel.press(5)
-                await wheel.press(8); await ui.until("S.guides && $('ln_l').getAttribute('d')", "guide lines"); await shot("10-lines"); await wheel.press(8)
+                await wheel.press(8); await ph.js("up=[0,9.77,.855]; sendTilt()"); await ui.until("S.guides && $('ln_l').getAttribute('d') && tilt.pitch===5 && !tilt.front", "guide lines, with the camera's real tilt")
+                near = lambda got, want: all(abs(a - b) < .1 for a, b in zip(got, want))
+                cam = "{w:1280,h:720,height:.2,view:90,pitch:%d,roll:%d}"
+                assert near(await ui.js("floorToPicture(.1,1," + cam % (0, 0) + ")"), (704, 488)) and near(await ui.js("floorToPicture(0,1," + cam % (0, 90) + ")"), (512, 360))
+                assert near(await ui.js("floorToPicture(0,1e6," + cam % (10, 0) + ")"), (640, 247.2)), "looking down puts the horizon higher"
+                r = await ui.js("rolling(0,.5,1,0)"); assert abs(r[0] - .1224) < .001 and abs(r[1] - .4794) < .001, r
+                ends = "['ln_l','ln_r'].map((i)=>$(i).getAttribute('d').split(/[ML]/).filter(Boolean).map((p)=>p.trim().split(' ').map(Number)))"
+                l, r = await ui.js(ends); assert abs(l[0][0] + r[0][0] - 1280) < 60 and l[0][0] < l[-1][0] < r[-1][0] < r[0][0], (l[0], r[0], l[-1], r[-1])
+                await shot("10-lines"); await wheel.axis(0, .1); await ui.until(f"gx>.45 && {ends}[0].at(-1)[0]>700", "and they bend with the wheel"); await shot("10-lines-right"); await wheel.axis(0, 0); print("  ok    drawn where the wheels will roll"); await wheel.press(8)
                 await wheel.press(10); await ui.until("S.slow_mode", "slow mode"); await wheel.press(10)
                 wheel.down = [9]; wheel.write(); await ph.until("!!hornOn", "horn sounds on the phone"); wheel.down = []; wheel.write(); await ph.until("!hornOn", "and stops")
                 await wheel.press(0); await wheel.press(3); await ui.until("!!recorder", "recording")
@@ -302,8 +313,10 @@ async def main(shots):
                 await ui.until("$('banner').classList.contains('hidden') && status.car.gear===0", "wheel back, stays in neutral")
                 await wheel.press(4); await wheel.axis(1, -1); await ui.until("tele.escOff===100", "driving again"); await wheel.press(7); await wheel.axis(1, 1)
                 await ui.until("cruise && tele.escOff===100", "holding speed when the connection goes")
+                await ui.js("window.rings=0; window.realChime=chime; chime=()=>{rings++; return realChime()}; 0")
                 car.kill()
                 await ui.until("/Lost the car/.test($('banner').textContent)", "car lost: warning"); await shot("7-car-lost")
+                await asyncio.sleep(6); assert await ui.js("rings") == 1, await ui.js("rings"); print("  ok    one soft chime, not again and again")
                 car = run("tools/sim_car.py")
                 await ui.until("status.car.state==='live' && tele.gear===1", "car back"); await asyncio.sleep(1)
                 assert await ui.js("tele.escOff===0 && !cruise"), "speed hold must not survive a lost car"

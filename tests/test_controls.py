@@ -480,7 +480,7 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(m.read(devs)[:2], (1000, 200))
         base.buttons[4] = False; base.buttons[6] = True; base.hats[0] = (1, 0); set_axis(base, 2, -1.0)
         flags = m.read(devs)[5]
-        self.assertEqual((flags, m.take_actions(), m.look), (protocol.FLAG_TRIM_R, [("headlights", True)], (-1.0, 0.0)))
+        self.assertEqual((flags, m.take_actions(), m.look), (protocol.FLAG_TRIM_R, [("headlights", True)], (1.0, 0.0)))        # this stick is the other way round
 
     def test_open_menu_borrows_the_dpad(self):
         base = make("g|8|108|1", "FANATEC ClubSport Wheel Base V2.5", 8, 108, 1)
@@ -509,7 +509,7 @@ class ProfileTests(unittest.TestCase):
         b = w.profile()["buttons"]
         self.assertEqual((b["photo"]["btn"], b["menu"]["btn"], b["zoom_in"]["dir"]), (0, 24, [0, 1]))
         self.assertIsNone(b["zoom_out"])                       # that direction is trim reset in this setup
-        self.assertEqual(w.profile()["look"], {"dev": r.base.key, "x": 2, "y": 3})
+        self.assertEqual(w.profile()["look"], {"dev": r.base.key, "x": 2, "y": 3, "flip": True})
 
     def test_g29_still_works_without_setup(self):
         g = make(key="g29", name="Logitech G HUB G29 Driving Force Racing Wheel USB", axes=4, buttons=25)

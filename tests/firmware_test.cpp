@@ -84,6 +84,14 @@ int main() {
     r.set(1, 500); r.run(500); r.d.startSteeringTest(r.t); CHECK("no test while driving", !r.d.testing(r.t));
     r.set(0, 0); r.run(500); r.d.startSteeringTest(r.t); r.run(200); r.set(1, 500); r.run(100); CHECK("driving off ends the test", !r.d.testing(r.t)); }
 
+  { Rig r; r.run(200); CHECK("older laptop software: hearing it is enough", r.d.heard(r.t));
+    r.p.flags = FLAG_HEARD; r.run(200); CHECK("we hear each other", r.d.heard(r.t) && r.d.s.trim == 0);
+    r.p.flags = 0; r.run(800); CHECK("a hiccup is fine", r.d.heard(r.t));
+    r.run(400); CHECK("notices that only one side hears", r.d.live(r.t) && !r.d.heard(r.t));
+    r.run(300000); CHECK("and doesn't get used to it", !r.d.heard(r.t));
+    r.p.flags = FLAG_HEARD; r.run(60); CHECK("both again", r.d.heard(r.t));
+    r.sending = false; r.run(2000); CHECK("silence is not heard", !r.d.heard(r.t)); }
+
   { Rig r; r.run(100); r.t = 0xFFFFFF00u; r.sending = true; r.d.packet(r.p, r.t, true); r.set(2, 400); r.run(100); r.set(2, 0); r.run(100); r.set(2, 400); r.run(900);
     CHECK("clock wrapping after 49 days", r.o.escUs == 1700); }
 

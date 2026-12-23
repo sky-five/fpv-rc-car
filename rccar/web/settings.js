@@ -36,13 +36,14 @@ function item(i) {
     const s = el("input"), o = el("output");
     Object.assign(s, { type:"range", min:i.min, max:i.max, step:i.step }); s.setAttribute("aria-label", i.label);
     s.oninput = () => set(i.key, +s.value);
+    if (i.key === "chime_volume") s.onchange = () => chime();
     c.append(s, o);
     update = () => { if (document.activeElement !== s || +s.value !== S[i.key]) s.value = S[i.key]; o.textContent = `${S[i.key]}${i.unit === "%" ? "%" : " " + i.unit}`; };
   } else if (i.type === "toggle") {
     const b = btn("", () => set(i.key, !S[i.key]), "switch"); b.setAttribute("role", "switch"); b.setAttribute("aria-label", i.label);
     c.append(b); update = () => b.setAttribute("aria-checked", S[i.key]);
   } else if (i.type === "choice") {
-    const g = el("div", "seg"), bs = i.options.map((o) => { const b = btn(o.label, () => set(i.key, o.value)); g.append(b); return [b, o.value]; });
+    const g = el("div", "seg"), bs = i.options.map((o) => { const b = btn(o.label, () => { set(i.key, o.value); if (i.key === "chime") chime(); }); g.append(b); return [b, o.value]; });
     c.append(g); update = () => bs.forEach(([b, val]) => b.setAttribute("aria-pressed", S[i.key] === val));
   } else {
     const t = el("input"); t.type = "text"; t.placeholder = i.placeholder || ""; t.setAttribute("aria-label", i.label);

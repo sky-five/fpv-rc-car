@@ -13,7 +13,7 @@
 // Driving runs in its own task that outranks everything else here, so the screen, the web page and
 // WiFi troubles can't delay it.
 
-#define FW_VERSION "3.0.5"
+#define FW_VERSION "3.0.6"
 #define FW_MAJOR 3
 #define FW_MINOR 0
 #define FW_PATCH 5
@@ -29,7 +29,7 @@
 #include "drive.h"
 #include "pulse.h"
 
-struct DriveStatus { bool live, armed, testing; uint8_t gear, state; uint16_t pps; int escUs; };
+struct DriveStatus { bool live, armed, testing; uint8_t gear, state; uint16_t pps; int escUs; bool heard; };
 
 #include "store.h"
 #include "net.h"
@@ -146,7 +146,7 @@ static void driveTask(void*) {
     if (o.servoOn && !hold) steerServo.write(o.steerUs); else steerServo.rest();
 
     portENTER_CRITICAL(&mux);
-    shared = { drive.live(now), drive.armed, drive.testing(now), drive.last.gear, (uint8_t)drive.state, drive.pps, hold ? Drive::NEUTRAL : o.escUs };
+    shared = { drive.live(now), drive.armed, drive.testing(now), drive.last.gear, (uint8_t)drive.state, drive.pps, hold ? Drive::NEUTRAL : o.escUs, drive.heard(now) };
     if (drive.trimChanged) { drive.trimChanged = false; trimNow = drive.s.trim; trimMoved = true; }
     portEXIT_CRITICAL(&mux);
 
@@ -285,14 +285,15 @@ void loop() {
   // history: did the laptop go quiet while our WiFi was fine?
   static bool laptop = false;
   static uint32_t quietMs = 0;
-  if (d.live) { if (!laptop) note(EV_LAPTOP, 0, (int8_t)netRssi); laptop = true; quietMs = now; }
-  else if (laptop && now - quietMs > 3000) { laptop = false; if (up) note(EV_LAPTOP_LOST, 0, (int8_t)netRssi); }
+  if (d.heard) { if (!laptop) note(EV_LAPTOP, 0, (int8_t)netRssi); laptop = true; quietMs = now; }
+  netUnheard = d.live && !d.heard;
+  if (!d.heard && laptop && now - quietMs > 3000) { laptop = false; if (up) note(EV_LAPTOP_LOST, 0, (int8_t)netRssi); }
 
   static uint32_t gearMs = 0;
   if (d.live && d.gear) gearMs = now ? now : 1;
   netInGear = gearMs && now - gearMs < 10000;
   bool busy = updatePct >= 0 || otaPendingVerify || setupOn || (webUsedMs && now - webUsedMs < 30000);
-  if (up && still && !busy) netQuiet(now, d.live, quietMs != 0);
+  if (up && still && !busy) netQuiet(now, d.heard, quietMs != 0);
 
   // a healthy minute forgives crashes; three without a dip give some motor power back
   static uint32_t easedMs = 0;

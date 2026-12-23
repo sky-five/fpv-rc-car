@@ -29,6 +29,7 @@ volatile int netRssi = 0;             // refreshed twice a second; 0 = not conne
 bool setupOn = false;                 // our own setup WiFi is up
 bool setupByHand = false;
 bool netInGear = false;               // driving: motor noise needs a stronger signal
+bool netUnheard = false;              // we hear the laptop but it doesn't hear us
 bool holdRestarts = false;            // unconfirmed new image: a restart would undo it
 wifi_power_t txPower = WIFI_POWER_15dBm;
 
@@ -84,7 +85,8 @@ static void watchSignal(uint32_t now, bool fresh) {
   avg = (avg == 0 || rssi < avg - 8) ? rssi : avg * 0.8f + rssi * 0.2f;     // quick to raise, slow to lower
   int weak = TX_WEAK_RSSI + (txPower == WIFI_POWER_19_5dBm ? 3 : 0);
   int okay = TX_OK_RSSI + (txPower == WIFI_POWER_11dBm ? 0 : 3);
-  wifi_power_t want = avg < weak ? WIFI_POWER_19_5dBm : avg < okay || setupOn || netInGear ? WIFI_POWER_15dBm : WIFI_POWER_11dBm;
+  bool loud = netUnheard || (netInGear && !sinceOn.level);                  // unless the power supply is struggling
+  wifi_power_t want = avg < weak || loud ? WIFI_POWER_19_5dBm : avg < okay || setupOn || netInGear ? WIFI_POWER_15dBm : WIFI_POWER_11dBm;
   if (want != txPower) setTx(want);
 }
 
@@ -190,13 +192,14 @@ void netBegin() {
 // A network was added or removed: try again from the start.
 void netRetry() { rounds = 0; wasUp = false; downMs = millis(); startScan(downMs); }
 
-// Called while our WiFi looks fine. here: the laptop is talking to us. seen: it did since the start.
+// Called while our WiFi looks fine. here: the laptop and we hear each other. seen: we did since the start.
+// A hotspot can drop us without us noticing: its broadcasts still arrive, so hearing the laptop proves nothing.
 void netQuiet(uint32_t now, bool here, bool seen) {
   static uint32_t quietMs = 0;
   if (here) { quietTries = 0; quietMs = now; return; }
   uint32_t since = (int32_t)(stateMs - quietMs) > 0 ? stateMs : quietMs;     // silent for all of this WiFi connection
   static const uint32_t WAIT[] = { 5000, 10000, 30000, 120000 };
-  if (now - since < (seen ? WAIT[quietTries] : 120000)) return;
+  if (now - since < (!seen ? 120000 : netUnheard && !quietTries ? 1500 : WAIT[quietTries])) return;
   if (quietTries < 3) quietTries++;
   setTx(WIFI_POWER_19_5dBm);
   netRetry();

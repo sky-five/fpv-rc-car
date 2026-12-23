@@ -6,6 +6,7 @@ const v = $("v");
 let ws, S = {}, status = null, camcaps = {};
 let hideStart = false, forcePhone = false, videoPlaying = false, stopped = false;
 let lastTele = 0, tele = null, videoText = "", phoneInfo = null, dipUntil = 0;
+let tilt = null;                    // the phone's camera: pitch down and roll in degrees, front camera or not
 let cruise = false, warnText = "", warnUntil = 0;
 const POWER_DIP = 9;               // the car's board restarted because its voltage dropped
 let look = { x:0, y:0, z:1 };       // looking around with the thumb stick
@@ -39,6 +40,7 @@ function connect() {
     else if (d.type === "settings") { S = d.values; applySettings(); emit("settings", S); }
     else if (d.type === "camcaps") { camcaps = d; emit("camcaps", d); }
     else if (d.type === "phoneinfo") { phoneInfo = d; refresh(); }
+    else if (d.type === "tilt") tilt = d;
     else if (d.type === "bye") bye(d.restart);
     else if (listeners[d.type]) emit(d.type, d);
   };
@@ -133,15 +135,23 @@ function onTelemetry(d) {
   engine(Math.abs(d.escOff) / 500);
 }
 
+// The picture is sized here, not by the browser, so zoom, looking around and the guide lines agree.
+// Zoom happens on this side: the phone's browser doesn't let a page zoom its camera.
 function placeVideo() {
-  const side = S.rotation === "90" || S.rotation === "270", { x, y, z } = look, pan = (z - 1) * 50;
-  v.style.width = side ? "100vh" : "100vw"; v.style.height = side ? "100vw" : "100vh";
-  v.style.transform = `translate(-50%,-50%) translate(${-x * pan}vw,${-y * pan}vh) scale(${S.mirror ? -z : z},${z}) rotate(${S.rotation}deg)`;
+  const side = S.rotation === "90" || S.rotation === "270", vw = v.videoWidth || 16, vh = v.videoHeight || 9;
+  const w = side ? vh : vw, h = side ? vw : vh, fits = Math.min(innerWidth / w, innerHeight / h), fills = Math.max(innerWidth / w, innerHeight / h);
+  const k = Math.max(fits, (S.fit === "fit" ? fits : fills) * (S.zoom || 1)) * look.z;
+  const x = look.x * (S.look_flip ? -1 : 1) * Math.max(0, w * k - innerWidth) / 2, y = look.y * Math.max(0, h * k - innerHeight) / 2;
+  for (const e of [v, $("lines")]) {
+    e.style.width = vw * k + "px"; e.style.height = vh * k + "px";
+    e.style.transform = `translate(-50%,-50%) translate(${-x}px,${-y}px) scale(${S.mirror ? -1 : 1},1) rotate(${S.rotation || 0}deg)`;
+  }
+  $("lines").setAttribute("viewBox", `0 0 ${vw} ${vh}`);
 }
+v.addEventListener("resize", placeVideo); addEventListener("resize", placeVideo);
 
 function applySettings() {
   placeVideo();
-  v.style.objectFit = S.fit === "fit" ? "contain" : "cover";
   v.style.filter = S.brightness === 100 && S.contrast === 100 ? "" : `brightness(${S.brightness}%) contrast(${S.contrast}%)`;
   const root = document.documentElement.style;
   root.setProperty("--hud", S.hud_size / 100); root.setProperty("--hud-o", S.hud_opacity / 100);
@@ -186,13 +196,14 @@ function phoneTrouble() {
 }
 
 // ---------------------------------------------------------------- batteries and spoken warnings
-let saidLost = -1;                  // -1 connected, 0 announced, else since when it's gone
+let lostTold = -1e9, lostSaid = false, saidLost = -1;                  // -1 connected, 0 announced, else since when it's gone
 function say(text) {
   if (!S.voice || !window.speechSynthesis) return;
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text); u.lang = "en-US"; u.rate = 1.05; speechSynthesis.speak(u);
 }
-function warn(text, spoken) { warnText = text; warnUntil = performance.now() + 8000; say(spoken || text); }
+function warn(text, spoken) { warnText = text; warnUntil = performance.now() + 8000; alertDriver(spoken || text); }
+function alertDriver(text) { setTimeout(() => say(text), chime()); }
 
 function drawBattery(id, percent, text) {
   const e = $(id), icon = e.firstElementChild;
@@ -270,21 +281,36 @@ function refresh() {
   watchLevels(live);
   const hint = live && c.notice || live && performance.now() < dipUntil && "The car's power dipped and it restarted." + (tele && tele.power < 100 ? ` Motor limited to ${tele.power}%.` : "") || performance.now() < warnUntil && warnText || phoneInfo && phoneInfo.battery > 20 && phoneTrouble();
   $("toast").textContent = hint || ""; show("toast", !!hint && driving && !menu);
-  if (wasLive && !live) { if (S.alarm) beep(); if (saidLost < 0) { saidLost = performance.now(); } }
-  if (saidLost >= 0 && live) { if (saidLost === 0) say("Car connected"); saidLost = -1; }
-  if (saidLost > 0 && performance.now() - saidLost > 1500) { saidLost = 0; say("Lost the car"); }
+  if (wasLive && !live && saidLost < 0) saidLost = performance.now();
+  if (saidLost >= 0 && live) { if (lostSaid) say("Car connected"); lostSaid = false; saidLost = -1; }
+  if (saidLost > 0 && performance.now() - saidLost > 1500) { saidLost = 0;                       // once per loss, and not again and again while it comes and goes
+    if (performance.now() - lostTold > 30000) { lostTold = performance.now(); lostSaid = true; alertDriver("Lost the car"); } }
   if (live) wasLive = true; else if (!c) wasLive = false;
   if (!live) engine(0);
 }
 
 // ---------------------------------------------------------------- sound
-let ac, eng, lastBeep = 0;
+let ac, eng;
 function audio() { ac = ac || new AudioContext(); if (ac.state === "suspended") ac.resume(); return ac; }
-function beep() {
-  if (performance.now() - lastBeep < 3000) return;
-  lastBeep = performance.now();
-  try { const a = audio(), g = a.createGain(); g.gain.value = .12; g.connect(a.destination);
-    [0, .22].forEach((t) => { const o = a.createOscillator(); o.frequency.value = 880; o.connect(g); o.start(a.currentTime + t); o.stop(a.currentTime + t + .13); }); } catch (e) {}
+// Like a car's own chimes: struck notes that ring out. [start, pitch] in seconds and Hz.
+const CHIMES = {
+  gong:  { notes:[[0, 659], [.42, 523]], ring:1.5, tone:[[1, 1], [2, .28], [3.01, .08]] },
+  notes: { notes:[[0, 523], [.17, 659], [.34, 784]], ring:1.1, tone:[[1, 1], [4, .1]] },
+  bell:  { notes:[[0, 988], [.5, 988], [1, 988]], ring:.6, tone:[[1, 1], [2.76, .18]] },
+  beep:  { notes:[[0, 880], [.22, 880]], ring:.13, tone:[[1, .7]] },
+};
+function chime() {                          // returns how long to wait before speaking
+  const c = CHIMES[S.chime]; if (!c) return 0;
+  try {
+    const a = audio(), out = a.createGain(), soft = a.createBiquadFilter(), t0 = a.currentTime + .02;
+    out.gain.value = Math.pow(S.chime_volume / 100, 1.5) * .6; soft.type = "lowpass"; soft.frequency.value = 3200; soft.connect(out); out.connect(a.destination);
+    for (const [at, hz] of c.notes) for (const [times, loud] of c.tone) {
+      const o = a.createOscillator(), g = a.createGain(), t = t0 + at, end = t + c.ring / Math.sqrt(times);
+      o.frequency.value = hz * times; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(loud, t + .012); g.gain.exponentialRampToValueAtTime(.0005, end);
+      o.connect(g); g.connect(soft); o.start(t); o.stop(end + .02);
+    }
+  } catch (e) {}
+  return (c.notes[c.notes.length - 1][0] + Math.min(.7, c.ring)) * 1000;
 }
 function engine(power) {
   const vol = (S.engine_volume || 0) / 100;
