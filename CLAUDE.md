@@ -43,6 +43,6 @@ laptop browser over WebRTC. Start with README.md; details in docs/ and firmware/
 
 - `python -m unittest tests.test_controls tests.test_firmware` (seconds): mapping, gearbox, setup wizard, tuning,
   what is sent to the wheel, and the car's `drive.h` (needs Visual Studio's C++ compiler).
-- `python tests/e2e.py [screenshot folder]` (about 70 s): the whole app with a pretend car,
+- `python tests/e2e.py [screenshot folder]` (about 50 s, three parts side by side; one only: `--part driving`): the whole app with a pretend car,
   wheel and phone in headless Edge. Own ports and state folder, safe next to the real app.
 - `python tools/sim_car.py` + the app: try the interface by hand.
