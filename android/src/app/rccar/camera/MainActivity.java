@@ -130,12 +130,21 @@ public class MainActivity extends Activity {
     private void search() {
         if (searching) return;
         searching = true;
-        if (host == null) show("Looking for your laptop…",
-                "Open RC Car on the laptop, and connect this phone to the same WiFi.", null, null);
+        if (host == null) waiting();
         worker.execute(() -> {
             Laptop.Found f = laptop.find();
             runOnUiThread(() -> { searching = false; if (visible) found(f); });
         });
+    }
+
+    private boolean wifiOn() { return getSystemService(android.net.wifi.WifiManager.class).isWifiEnabled(); }
+
+    private void waiting() {
+        if (wifiOn())
+            show("Looking for your laptop…",
+                    "Open RC Car on the laptop, and connect this phone to the same WiFi.", null, null);
+        else show("WiFi is off", "The camera needs WiFi to reach your laptop.", "Turn on WiFi",
+                () -> startActivity(new Intent(android.provider.Settings.Panel.ACTION_WIFI)));
     }
 
     private void found(Laptop.Found f) {
@@ -161,7 +170,7 @@ public class MainActivity extends Activity {
                 if (checks++ % 8 == 0) tellBattery();
                 if (android.os.SystemClock.uptimeMillis() - touchedAt > DIM_MS) dark(true);
             }
-            else if (++lost >= LOST_CHECKS) { lost = 0; search(); }
+            else if (++lost >= LOST_CHECKS) { lost = 0; if (!wifiOn()) waiting(); search(); }
         });
     }
 
@@ -325,8 +334,7 @@ public class MainActivity extends Activity {
 
     private void failed() {
         pageFailed = true;
-        show("Looking for your laptop…",
-                "Open RC Car on the laptop, and connect this phone to the same WiFi.", null, null);
+        waiting();
         ui.postDelayed(this::search, RETRY_MS);
     }
 
