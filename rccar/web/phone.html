@@ -96,7 +96,7 @@ let selectedBackId = null, savedLensLabel = null;           // ids can change be
 try { selectedBackId = localStorage.getItem("rc_back_lens");
       savedLensLabel = localStorage.getItem("rc_back_lens_label"); } catch (e) {}
 const IN_APP = new URLSearchParams(location.search).has("app");   // opened by the RC Car Camera app
-let desiredTorch = false, desiredFps = 30, reverseCam = true;
+let roadFeel = 0, desiredTorch = false, desiredFps = 30, reverseCam = true;
 let gear = 0, lookingBack = false;
 
 // Camera follows the gear, but only once the wanted camera has been stable for
@@ -289,7 +289,7 @@ function connect() {
     } else if (d.type === "ice") {
       if (pc && pc.remoteDescription) { try { await pc.addIceCandidate(d.candidate); } catch (e) {} }
       else pendingIce.push(d.candidate);
-    } else if (d.type === "gear") { gear = d.gear; $g.textContent = "Gear " + d.name; updateWant(); }
+    } else if (d.type === "gear") { gear = d.gear; $g.textContent = "Gear " + d.name; updateWant(); watchRoad(); }
     else if (d.type === "horn") horn(d.down);
     else if (d.type === "settings") applySettings(d.values);
     else if (d.type === "lookback") { lookingBack = d.down; updateWant(); }
@@ -321,6 +321,40 @@ function measureTilt() {
   const limit = setTimeout(done, 1500); addEventListener("devicemotion", feel);
 }
 setInterval(measureTilt, 4000);
+
+// Bumps, for the steering wheel. Only listens while in gear: it costs battery.
+let feeling = false, calm = null, bend = null, sum = 0, count = 0, sentAt = 0, sentV = 0, hitAt = 0;
+function feelRoad(e) {
+  const a = e.accelerationIncludingGravity; if (!a || a.x == null) return;
+  if (!calm) calm = [a.x, a.y, a.z];
+  const d = [a.x - calm[0], a.y - calm[1], a.z - calm[2]], size = Math.hypot(...d), now = performance.now();
+  for (let i = 0; i < 3; i++) calm[i] += d[i] * .06;                       // what stays is gravity and turning; what's left is the road
+  sum += size * size; count++;
+  if (size > 28 && now - hitAt > 700) { hitAt = now; send({ type:"hit", g:Math.round(size / .981) / 10 }); }
+  feelBend(a, e.rotationRate, now);
+  if (now - sentAt < 100) return;
+  const rough = Math.sqrt(sum / count), v = Math.round(Math.max(0, Math.min(100, (rough - .7) * 14)));      // .7 m/s2: the motor's own hum
+  if (roadFeel && (v || sentV)) send({ type:"bump", v });
+  sentAt = now; sentV = v; sum = count = 0;
+}
+// How fast the car turns and how hard that pulls sideways, averaged over half a second: from this the
+// laptop works out how tightly the car can turn, for the guide lines.
+function feelBend(a, turn, now) {
+  if (!up || !turn || turn.alpha == null) return;
+  if (!bend) bend = { since:now, n:0, v:[0, 0, 0, 0, 0, 0] };
+  [a.x, a.y, a.z, turn.alpha, turn.beta, turn.gamma].forEach((x, i) => bend.v[i] += x); bend.n++;
+  if (now - bend.since < 500) return;
+  const m = bend.v.map((x) => x / bend.n), n = bend.n, w = Math.hypot(m[3], m[4], m[5]) * Math.PI / 180; bend = null;
+  const g = Math.hypot(...up), u = up.map((x) => x / g), flat = Math.hypot(u[1], u[0]);      // the car's right: across both "up" and where the camera looks
+  if (n < 10 || w < .5 || flat < .3) return;
+  send({ type:"turn", w:Math.round(w * 100) / 100, a:Math.round(((m[0] - up[0]) * u[1] - (m[1] - up[1]) * u[0]) / flat * 100) / 100 });
+}
+function watchRoad() {
+  const on = gear !== 0;
+  if (on === feeling) return;
+  feeling = on; calm = bend = null; (on ? addEventListener : removeEventListener)("devicemotion", feelRoad);
+  if (!on && sentV) { sentV = 0; send({ type:"bump", v:0 }); }
+}
 
 const phoneInfo = (i) => send({ type:"phoneinfo", ...i });       // called by the app
 function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
@@ -412,7 +446,7 @@ async function switchCamera(facing) {
 
 // Everything about the camera is set on the laptop (Settings > Video).
 async function applySettings(v) {
-  reverseCam = v.reverse_camera; desiredTorch = v.headlights;
+  reverseCam = v.reverse_camera; desiredTorch = v.headlights; hornSound = v.horn; roadFeel = v.road_feel; watchRoad();
   updateWant();
   if (v.quality !== curQuality || +v.fps !== desiredFps) {
     curQuality = v.quality; desiredFps = +v.fps;
@@ -443,13 +477,34 @@ async function trySwitch() {
 }
 
 // The horn sounds from the phone, so from the car.
-let ac = null, hornOn = null;
+let ac = null, hornOn = null, hornSound = "car";
+// [wave, pitches together] for a steady tone; "tune" plays notes [pitch, length] over and over; "sweep" slides between two pitches.
+const HORNS = {
+  car:       { wave:"square", tones:[420, 530], loud:.5 },
+  truck:     { wave:"sawtooth", tones:[155, 185, 233], loud:.7 },
+  siren:     { wave:"square", sweep:[600, 1500, 1.6], loud:.35 },
+  cucaracha: { wave:"square", loud:.4, tune:[[392, .12], [392, .12], [392, .12], [523, .3], [659, .2], [0, .04], [392, .12], [392, .12], [392, .12], [523, .3], [659, .45], [0, .3]] },
+  clown:     { wave:"sawtooth", loud:.6, tune:[[330, .13], [220, .2], [0, .12]] },
+  laser:     { wave:"sawtooth", sweep:[2200, 200, .22], fall:true, loud:.4 },
+};
 function horn(down) {
-  if (hornOn) { hornOn.gain.setTargetAtTime(0, ac.currentTime, .02); const h = hornOn; hornOn = null; setTimeout(() => { h.disconnect(); if (!hornOn) ac.suspend(); }, 200); }
+  if (hornOn) { hornOn.gain.setTargetAtTime(0, ac.currentTime, .02); const h = hornOn; hornOn = null; h.voices.forEach((o) => { try { o.stop(ac.currentTime + .2); } catch (e) {} }); setTimeout(() => { h.disconnect(); if (!hornOn) ac.suspend(); }, 250); }
   if (!down) return;
   ac = ac || new AudioContext(); ac.resume();
-  const g = hornOn = ac.createGain(); g.gain.value = .5; g.connect(ac.destination);
-  for (const hz of [420, 530]) { const o = ac.createOscillator(); o.type = "square"; o.frequency.value = hz; o.connect(g); o.start(); o.stop(ac.currentTime + 3); }
+  const k = HORNS[hornSound] || HORNS.car, g = hornOn = ac.createGain(), t0 = ac.currentTime + .01, END = 8;      // never longer, even if the release gets lost
+  g.gain.value = k.loud; g.connect(ac.destination); g.voices = [];
+  const voice = (hz) => { const o = ac.createOscillator(); o.type = k.wave; o.frequency.value = hz; o.connect(g); o.start(t0); o.stop(t0 + END); g.voices.push(o); return o.frequency; };
+  if (k.tones) k.tones.forEach(voice);
+  else {
+    const f = voice(k.sweep ? k.sweep[0] : 1);
+    for (let t = 0; t < END;) {
+      if (k.tune) for (const [hz, len] of k.tune) { f.setValueAtTime(hz, t0 + t); t += len; }
+      else {
+        const [a, b, len] = k.sweep; f.setValueAtTime(a, t0 + t); f.exponentialRampToValueAtTime(b, t0 + t + (k.fall ? len : len / 2));
+        if (!k.fall) f.exponentialRampToValueAtTime(a, t0 + t + len); t += len;
+      }
+    }
+  }
 }
 
 async function restream() {

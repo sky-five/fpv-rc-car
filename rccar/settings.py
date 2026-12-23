@@ -57,6 +57,8 @@ SCHEMA = [
                 "Only while RC Car runs. Your games and their Fanatec profiles stay as they are."),
         _slider("wheel_force", "Force", 50, 0, 100, 5, "%",
                 "Pulls the wheel back to straight, firmer at speed, and shakes when something is wrong."),
+        _slider("road_feel", "Road feel", 40, 0, 100, 5, "%",
+                "Bumps and knocks, felt by the phone in the car, and a small kick when you change gear. 0 is off."),
     ]},
     {"tab": "driving", "title": "Brakes", "items": [
         _slider("brake_strength", "Brake strength", 100, 10, 100, 5, "%"),
@@ -94,8 +96,10 @@ SCHEMA = [
         _toggle("guides", "Guide lines", False, "Shows where the car will go, like a parking camera."),
         _slider("guide_height", "Camera height", 20, 3, 80, 1, "cm", "From the floor to the phone's camera."),
         _slider("guide_width", "Car width", 20, 5, 80, 1, "cm", "Outside of the wheels."),
-        _slider("guide_turn", "Tightest circle", 150, 30, 800, 10, "cm",
-                "How wide a full circle is with the wheel turned all the way. Bend too strong: raise it."),
+        _toggle("guide_learn", "Learn how tightly the car turns", True,
+                "Measured by the phone while you drive bends. Sets the next slider by itself."),
+        _slider("guide_turn", "Tightest circle", 250, 30, 1000, 10, "cm",
+                "How wide a full circle is with the wheel turned all the way. Lines bend too much: raise it."),
         _slider("guide_tilt", "Move the lines up or down", 0, -20, 20, 0.5, "°"),
     ]},
     {"tab": "display", "title": "Dashboard", "items": [
@@ -115,6 +119,9 @@ SCHEMA = [
                 [("gong", "Soft gong"), ("notes", "Three notes"), ("bell", "Seat-belt bell"), ("beep", "Beep"), ("off", "Off")],
                 "Once, when the car is lost or something needs you. Pick one to hear it."),
         _slider("chime_volume", "Warning volume", 40, 5, 100, 5, "%"),
+        _choice("horn", "Horn (from the phone)", "car",
+                [("car", "Car"), ("truck", "Truck"), ("siren", "Police siren"), ("cucaracha", "La Cucaracha"), ("clown", "Clown"), ("laser", "Laser")],
+                "Loud enough? Use the volume buttons on the phone."),
         _toggle("voice", "Say warnings out loud", True, "Low battery, weak signal, lost connection."),
     ]},
     {"tab": "display", "title": "The car's battery", "items": [

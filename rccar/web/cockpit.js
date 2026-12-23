@@ -9,7 +9,7 @@ let lastTele = 0, tele = null, videoText = "", phoneInfo = null, dipUntil = 0;
 let tilt = null;                    // the phone's camera: pitch down and roll in degrees, front camera or not
 let cruise = false, warnText = "", warnUntil = 0;
 const POWER_DIP = 9;               // the car's board restarted because its voltage dropped
-let look = { x:0, y:0, z:1 };       // looking around with the thumb stick
+let look = { x:0, y:0 }, eyes = { x:0, y:0 };       // looking around with the thumb stick
 const listeners = { setup: [], live: [], settings: [], status: [], camcaps: [], pressed: [], look: [], said: [], wheelbutton: [], cruise: [] };
 const on = (type, fn) => listeners[type].push(fn);
 const emit = (type, d) => listeners[type].forEach((fn) => fn(d));
@@ -41,6 +41,7 @@ function connect() {
     else if (d.type === "camcaps") { camcaps = d; emit("camcaps", d); }
     else if (d.type === "phoneinfo") { phoneInfo = d; refresh(); }
     else if (d.type === "tilt") tilt = d;
+    else if (d.type === "hit") { warnText = `Hit! ${d.g} g`; warnUntil = performance.now() + 2500; refresh(); }
     else if (d.type === "bye") bye(d.restart);
     else if (listeners[d.type]) emit(d.type, d);
   };
@@ -140,13 +141,22 @@ function onTelemetry(d) {
 function placeVideo() {
   const side = S.rotation === "90" || S.rotation === "270", vw = v.videoWidth || 16, vh = v.videoHeight || 9;
   const w = side ? vh : vw, h = side ? vw : vh, fits = Math.min(innerWidth / w, innerHeight / h), fills = Math.max(innerWidth / w, innerHeight / h);
-  const k = Math.max(fits, (S.fit === "fit" ? fits : fills) * (S.zoom || 1)) * look.z;
-  const x = look.x * (S.look_flip ? -1 : 1) * Math.max(0, w * k - innerWidth) / 2, y = look.y * Math.max(0, h * k - innerHeight) / 2;
+  // Looking aside needs picture beyond the screen's edge. Enlarge only if there isn't enough, and only as far as you look.
+  const room = (screen, size, much) => much ? screen * (1 + .5 * Math.abs(much)) / size : 0;
+  const k = Math.max(fits, (S.fit === "fit" ? fits : fills) * (S.zoom || 1), room(innerWidth, w, eyes.x), room(innerHeight, h, eyes.y));
+  const x = eyes.x * (S.look_flip ? -1 : 1) * Math.max(0, w * k - innerWidth) / 2, y = eyes.y * Math.max(0, h * k - innerHeight) / 2;
   for (const e of [v, $("lines")]) {
     e.style.width = vw * k + "px"; e.style.height = vh * k + "px";
     e.style.transform = `translate(-50%,-50%) translate(${-x}px,${-y}px) scale(${S.mirror ? -1 : 1},1) rotate(${S.rotation || 0}deg)`;
   }
   $("lines").setAttribute("viewBox", `0 0 ${vw} ${vh}`);
+}
+let gliding = 0;
+function glide(now) {                        // the eyes follow the stick in about a fifth of a second
+  const part = 1 - Math.exp(-Math.min(50, now - gliding || 16) / 70); gliding = now;
+  for (const a of ["x", "y"]) eyes[a] = Math.abs(look[a] - eyes[a]) < .004 ? look[a] : eyes[a] + (look[a] - eyes[a]) * part;
+  placeVideo();
+  if (eyes.x !== look.x || eyes.y !== look.y) requestAnimationFrame(glide); else gliding = 0;
 }
 v.addEventListener("resize", placeVideo); addEventListener("resize", placeVideo);
 
@@ -277,7 +287,7 @@ function refresh() {
   $("banner").textContent = bad; const menu = !$("settings").classList.contains("hidden") || !$("wizard").classList.contains("hidden");
   show("banner", !!bad && !menu);
   const live = !!(c && c.state === "live");
-  if (!live || !c.gear) cruise = false;
+  if (!live) cruise = false;                 // every other ending is announced; the gear in here can be a second old
   watchLevels(live);
   const hint = live && c.notice || live && performance.now() < dipUntil && "The car's power dipped and it restarted." + (tele && tele.power < 100 ? ` Motor limited to ${tele.power}%.` : "") || performance.now() < warnUntil && warnText || phoneInfo && phoneInfo.battery > 20 && phoneTrouble();
   $("toast").textContent = hint || ""; show("toast", !!hint && driving && !menu);

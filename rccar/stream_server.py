@@ -34,7 +34,7 @@ try:
 except ImportError as e:
     sys.exit(f"Missing dependency ({e.name}). Run:  pip install -r requirements.txt")
 
-from . import battery, certs, config, hotspot, netinfo, protocol, settings
+from . import battery, certs, config, hotspot, netinfo, protocol, settings, turning
 from .lifecycle import StopSignal
 
 EXIT_PORT_IN_USE = 3
@@ -70,6 +70,7 @@ class Hub:
         self.stop = asyncio.Event()
         self.camcaps = {}                  # the phone's lenses and which one is in use
         self.tilt = None                   # how the phone's camera is tilted
+        self.turns = turning.TurnLearner()
         self.battery = battery.CarBattery()
         self.gear = 0
         self.repeat = {}                   # wheel button held down -> its repeating task
@@ -141,12 +142,22 @@ class Hub:
     async def on_telemetry(self, t):
         """To the screens. The phone only needs to know the gear: every message costs battery."""
         self.battery.update(t)
+        self.turns.telemetry(t)
         phone = self.roles["phone"]
         for ws in [w for w in self.clients if w is not phone]:
             await self.send(ws, t)
         if t["gear"] != self.gear:
             self.gear = t["gear"]
             await self.tell_gear()
+
+    async def on_bend(self, w, a):
+        radius = self.turns.bend(w, a) if self.values["guide_learn"] else None
+        if radius is None:
+            return
+        circle = settings.clean("guide_turn", round(radius * 200 + self.values["guide_width"], -1))
+        if abs(circle - self.values["guide_turn"]) > self.values["guide_turn"] * 0.05:
+            print(f"[guide] measured: the car's tightest circle is {circle:.0f} cm", flush=True)
+            await self.change_settings({"guide_turn": circle})
 
     async def tell_gear(self):
         await self.send_to("phone", {"type": "gear", "gear": self.gear, "name": protocol.gear_name(self.gear)})
@@ -272,7 +283,9 @@ async def api_settings(request):
                 changes = {i["key"]: i["default"] for g in settings.SCHEMA
                            if g["tab"] == body["reset"] for i in g["items"]}
             else:
-                changes = body.get("values", {})
+                changes = dict(body.get("values", {}))
+                if "guide_turn" in changes:                  # set by hand: keep it
+                    changes.setdefault("guide_learn", False)
             await hub.change_settings(changes)
         except (KeyError, TypeError, AttributeError):
             return web.json_response({"error": "bad request"}, status=400)
@@ -410,6 +423,19 @@ async def ws_handler(request):
                 elif t == "tilt" and role == "phone":
                     hub.tilt = data
                 await hub.send_to(target, data)
+            elif t == "turn" and role == "phone":
+                try:
+                    await hub.on_bend(abs(float(data["w"])), float(data["a"]))
+                except (KeyError, TypeError, ValueError):
+                    pass
+            elif t in ("bump", "hit") and role == "phone":
+                try:
+                    data = {"type": t, "v": min(100, max(0, int(data.get("v") or 0))), "g": round(min(20.0, max(0.0, float(data.get("g") or 0))), 1)}
+                except (TypeError, ValueError):
+                    continue
+                hub.to_reader(data)
+                if t == "hit":
+                    await hub.send_to("viewer", data)
             elif t == "menu" and local:
                 hub.open_menu(bool(data.get("open")))
             elif t in ("setup", "trim", "live", "keys") and local:

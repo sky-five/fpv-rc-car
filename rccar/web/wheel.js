@@ -144,8 +144,7 @@ on("wheelbutton", ({ action, down }) => {
 });
 
 // ---------------------------------------------------------------- look around with the thumb stick
-const LOOK_ZOOM = 1.7;
-on("look", ({ x, y }) => { look = x || y ? { x, y, z:LOOK_ZOOM } : { x:0, y:0, z:1 }; placeVideo(); });
+on("look", ({ x, y }) => { look = { x, y }; if (!gliding) { gliding = performance.now(); requestAnimationFrame(glide); } });
 
 // ---------------------------------------------------------------- guide lines
 // Where the wheels will roll, worked out on the floor in metres and then drawn into the picture:
@@ -171,7 +170,7 @@ function drawLines() {
   const lens = (camcaps.lenses || []).find((l) => l.id === camcaps.lens), half = S.guide_width / 200, axle = back ? -REAR_AXLE : REAR_AXLE;
   const cam = { w:v.videoWidth, h:v.videoHeight, height:S.guide_height / 100, view:back ? VIEW.Normal : VIEW[lens && lens.name] || VIEW.Normal,
     pitch:(tilt ? tilt.pitch : 0) + S.guide_tilt, roll:tilt ? tilt.roll : 0 };
-  const bend = gx / (S.guide_turn / 200) * (back ? -1 : 1), at = (side, go) => floorToPicture(...rolling(side, go, bend, axle), cam);
+  const bend = gx / Math.max(.1, S.guide_turn / 200 - half) * (back ? -1 : 1), at = (side, go) => floorToPicture(...rolling(side, go, bend, axle), cam);
   const path = (points) => points.filter(Boolean).map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join(" ");
   const track = (side) => { const all = []; for (let d = .1; d <= 2.5 && Math.abs(bend * d) < 1.5; d += .1) all.push(at(side, d + Math.min(0, axle))); return path(all); };
   $("ln_l").setAttribute("d", track(-half)); $("ln_r").setAttribute("d", track(half));

@@ -15,12 +15,13 @@ import time
 from . import fanatec, protocol
 
 # Slots of the shared array (plain ints, written by one side only).
-WANT, HAVE, GEAR, POWER, LIVE, FORCE, STOP = range(7)
-SIZE = 7
+WANT, HAVE, GEAR, POWER, LIVE, FORCE, STOP, ROAD, ROAD_FEEL = range(9)      # ROAD: how rough it is right now, 0..100
+SIZE = 9
 
 OPEN_EVERY_S = 2.0         # looking for a wheel that is off
 REPEAT_S = 3.0             # say everything again: a wheel that was switched off forgets it
 BUZZ_HZ = 30
+ROAD_MAX, KICK, HIT = 45, 40, 80      # of 127, at full road feel. Gentle: it must never fight the driver
 
 
 def make_shared(ctx):
@@ -37,6 +38,7 @@ class Feel:
         self.sent = {}                       # what -> (value, when)
         self.born = None
         self.buzz_until = self.show_until = 0.0
+        self.kick_from, self.kick_s, self.kick = 0.0, 0.0, 0
         self.show = ""
 
     def _put(self, what, value, now, send):
@@ -49,6 +51,9 @@ class Feel:
         kind, value = msg
         if kind == "buzz":
             self.buzz_until = now + value
+        elif kind in ("gear", "hit"):        # there and back once, so the wheel ends up where it was
+            size, self.kick_s = (KICK, 0.06) if kind == "gear" else (HIT * value, 0.16)
+            self.kick_from, self.kick = now, round(size * self.s[ROAD_FEEL] / 100)
         elif kind == "show":
             self.show, self.show_until = str(value), now + 1.5
 
@@ -74,6 +79,11 @@ class Feel:
         shake = 0
         if now < self.buzz_until and force:
             shake = round((25 + 45 * force) * (1 if int(now * BUZZ_HZ * 2) % 2 else -1))
+        elif live and self.kick and now - self.kick_from < self.kick_s:
+            shake = self.kick if now - self.kick_from < self.kick_s / 2 else -self.kick
+        elif live and s[GEAR] and s[ROAD] and s[ROAD_FEEL]:
+            # A rumble of equal pushes both ways. How strong depends on the road only, never on the wheel's position.
+            shake = round(ROAD_MAX * s[ROAD] / 100 * s[ROAD_FEEL] / 100) * (1 if int(now * BUZZ_HZ * 2) % 2 else -1)
         self._put("push", shake, now, b.push)
         return b.ok
 

@@ -520,6 +520,35 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(m.read({"g29": g})[1:5:3], (400, 2))
 
 
+class TurningCircle(unittest.TestCase):
+    """The guide lines learn the car's real turning circle from the phone's gyro."""
+
+    def drive(self, radius, steer, speed, half_seconds, noise=0.0, gear=1, wobble=0.0):
+        import random
+        from rccar.turning import TurnLearner
+        random.seed(4); t, last = self.t if hasattr(self, "t") else TurnLearner(), None
+        for _ in range(half_seconds):
+            for i in range(8):
+                t.telemetry({"link": True, "gear": gear, "steer": round(1000 * (steer + wobble * (i % 2)))})
+            w = speed * abs(steer) / radius
+            pull = (1 if steer > 0 else -1) * w * speed
+            last = t.bend(abs(w + random.gauss(0, noise / 4)), pull + random.gauss(0, noise)) or last
+        return last
+
+    def test_finds_the_radius(self):
+        self.assertAlmostEqual(self.drive(1.1, 1.0, 1.5, 20), 1.1, 2)
+        self.assertAlmostEqual(self.drive(1.1, -0.6, 2.5, 20), 1.1, 2)                # left, half way, faster
+        self.assertAlmostEqual(self.drive(1.1, 1.0, 1.5, 60, noise=0.6), 1.1, delta=0.15)      # a bumpy floor
+        self.assertAlmostEqual(self.drive(0.6, 1.0, 1.2, 20, gear=6), 0.6, 2)
+
+    def test_says_nothing_without_good_bends(self):
+        self.assertIsNone(self.drive(1.1, 1.0, 1.5, 11), "too few")
+        self.assertIsNone(self.drive(1.1, 0.2, 1.5, 40), "hardly steering")
+        self.assertIsNone(self.drive(1.1, 1.0, 0.5, 40), "too slow")
+        self.assertIsNone(self.drive(1.1, 0.7, 2.0, 40, wobble=0.3), "wheel still moving")
+        self.assertIsNone(self.drive(1.1, 1.0, 1.5, 40, gear=0), "parked, or carried around by hand")
+
+
 class WheelFeelTests(unittest.TestCase):
     """What is sent to a Fanatec base, and that it always ends up back to normal."""
 
@@ -551,6 +580,31 @@ class WheelFeelTests(unittest.TestCase):
         self.feel.message(("buzz", 0.2), 8.0); self.feel.step(8.1)
         self.assertTrue([x for x in self.sent if x.startswith("0101")])
         self.feel.step(8.3); self.assertEqual(self.sent[-1], "0103080000000000")
+
+    def pushes(self, start, seconds):
+        self.sent.clear()
+        for i in range(round(seconds * 66)):
+            self.feel.step(start + i / 66)
+        return [int(x[6:8], 16) - 128 for x in self.sent if x.startswith("010108")]
+
+    def test_road_feel(self):
+        s, w = self.shared, self.wf
+        s[w.LIVE], s[w.GEAR], s[w.ROAD_FEEL] = 1, 1, 100
+        self.assertEqual(self.pushes(1, 1), [], "smooth road: nothing")
+        s[w.ROAD] = 100
+        p = self.pushes(3, 2); self.assertTrue(p); self.assertEqual(max(p), w.ROAD_MAX); self.assertEqual(min(p), -w.ROAD_MAX)
+        self.assertLess(abs(sum(p)) / len(p), 5, "both ways alike, so it doesn't steer")
+        s[w.ROAD_FEEL] = 40; self.assertEqual(max(self.pushes(6, 1)), round(w.ROAD_MAX * .4))
+        s[w.GEAR] = 0; self.assertEqual(self.pushes(8, 1), [], "never while parked"); self.assertEqual(self.feel.sent["push"][0], 0)
+        s[w.GEAR], s[w.LIVE] = 1, 0; self.assertEqual(self.pushes(10, 1), [], "nor without the car")
+        s[w.LIVE], s[w.ROAD_FEEL] = 1, 0; self.feel.message(("hit", 1), 12.0); self.assertEqual(self.pushes(12, 1), [], "off is off")
+
+    def test_kicks_are_short(self):
+        s, w = self.shared, self.wf
+        s[w.LIVE], s[w.GEAR], s[w.ROAD_FEEL] = 1, 2, 100
+        for kind, size in (("gear", w.KICK), ("hit", w.HIT)):
+            self.feel.message((kind, 1), 20.0)
+            p = self.pushes(20, 1); self.assertEqual((max(p), min(p)), (size, -size)); self.assertEqual(self.feel.sent["push"][0], 0)
 
     def test_restore(self):
         self.feel.step(1.0); self.sent.clear(); self.feel.restore()

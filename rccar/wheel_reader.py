@@ -372,6 +372,8 @@ def main():
     feel, feel_msgs = wheel_feel.make_shared(ctx), ctx.Queue()
     values = settings.load()
     feel[wheel_feel.FORCE] = values["wheel_force"]
+    feel[wheel_feel.ROAD_FEEL] = values["road_feel"]
+    road_until = 0.0
 
     def start_worker():
         p = ctx.Process(target=input_worker, args=(shared, input_stamp, events, commands, feel),
@@ -494,11 +496,17 @@ def main():
                     commands.put(cmd["values"])
                     finder.set_override(cmd["values"].get("car_ip"))
                     feel[wheel_feel.FORCE] = cmd["values"]["wheel_force"]
+                    feel[wheel_feel.ROAD_FEEL] = cmd["values"]["road_feel"]
                     tune = cmd["values"]
                 elif cmd.get("type") == "keys":
                     keys, keys_until = cmd, time.perf_counter() + 0.25
                 elif cmd.get("type") == "menu":
                     commands.put(bool(cmd.get("open")))
+                elif cmd.get("type") == "bump":               # what the phone in the car feels, 10x a second while it's rough
+                    feel[wheel_feel.ROAD] = max(0, min(100, int(cmd.get("v") or 0)))
+                    road_until = time.perf_counter() + 0.3
+                elif cmd.get("type") == "hit":
+                    feel_msgs.put(("hit", max(0.3, min(1.0, float(cmd.get("g") or 0) / 6))))
                 elif cmd.get("type") == "show":
                     feel_msgs.put(("show", str(cmd.get("text"))[:3]))
                 elif cmd.get("type") == "live":
@@ -657,6 +665,10 @@ def main():
             if feel[wheel_feel.LIVE] and not live and last_tele_time:
                 feel_msgs.put(("buzz", 0.6))              # feel it, even while looking at the road
                 commands.put(None)
+            if now > road_until:
+                feel[wheel_feel.ROAD] = 0
+            if live and inp.gear and inp.gear != feel[wheel_feel.GEAR]:
+                feel_msgs.put(("gear", 1))
             feel[wheel_feel.LIVE], feel[wheel_feel.GEAR] = live, inp.gear
             feel[wheel_feel.POWER] = tele["escOff"] if live else 0
 
