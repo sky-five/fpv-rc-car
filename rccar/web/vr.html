@@ -208,8 +208,8 @@ function drawHud() {
   hx.fillStyle = "rgba(7,11,14,0.72)";
   hx.beginPath(); hx.roundRect(4, 4, 1016, 248, 28); hx.fill();
   const live = tele && performance.now() - lastTele < 600;
-  const g = !tele ? "–" : tele.gear === 0 ? "N" : tele.gear === 6 ? "R" : tele.gear === 7 ? "r2" : String(tele.gear);
-  const rev = tele && (tele.gear === 6 || tele.gear === 7);
+  const g = !tele ? "–" : tele.gear === 0 ? "N" : tele.gear >= 6 ? "R" + (tele.gear - 5) : String(tele.gear);
+  const rev = tele && tele.gear >= 6;
   hx.font = "bold 150px Consolas, monospace"; hx.textBaseline = "middle"; hx.textAlign = "center";
   hx.fillStyle = rev ? "#ff3b30" : "#f2cc0c"; hx.fillText(g, 120, 136);
   hx.textAlign = "left"; hx.font = "34px Consolas, monospace";

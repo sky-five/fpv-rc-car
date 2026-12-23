@@ -9,8 +9,12 @@ What the app printed last time is in `.rccar/last-run.log`.
 | "Wheel is off or unplugged" | Turn the wheel on, check USB, make sure it's in PC mode. |
 | "Can't see the gas pedal" | Pedal cable. |
 | A pedal or button does the wrong thing | Settings > Controls > Change next to it. |
-| "Looking for it" next to Car | Restart the car, wait 30 s. If its screen stays on "Switch ESC ON to arm" it can't find its WiFi: turn on the WiFi or hotspot it knows (2.4 GHz). |
+| "Looking for it" next to Car | Restart the car, wait 30 s. If its screen says "WAIT" it can't find its WiFi: turn on the WiFi or hotspot it knows (2.4 GHz). |
+| Teach the car a new WiFi | After a minute without WiFi its screen shows a code: scan it with a phone and pick the WiFi. (Or tap the board's BOOT button, *WiFi setup*.) |
+| The car's screen is dark and it won't drive | It crashed three times and is in safe mode. Switch it off and on. |
+| The car pulls to one side | D-pad left / right on the wheel while driving straight. |
 | "Its power dipped and it restarted" | Charge the car's battery, check the power wires, then the steering servo. See [hardware.md](hardware.md). |
+| "It limits the motor to 70%" (or 50%) | The car's power dipped more than once, so it protects itself. Switch it off and on for full power. |
 | Hotspot is off after a restart | Settings > Connection > Start this laptop's hotspot automatically. |
 | Car steers the wrong way | Settings > Driving > Reverse steering direction. |
 | Car pulls to one side | Settings > Controls > Straight-line trim. At +-120 it's at the limit: re-seat the servo arm. |
@@ -121,8 +125,10 @@ portrait-mounted).
 ## OTA flash fails
 
 - `tools/flash.py` must find the car first (same as the doctor).
-- Windows Firewall must allow espota's inbound connection (the car connects back
-  to the laptop to pull the image). Allow it on Private networks when Windows asks.
+- "No response from device" right after the invitation: the car answered but couldn't connect back to
+  the laptop to fetch the file. Windows treats its own hotspot as a public network and blocks that.
+  `flash.py` therefore listens on the app's port, TCP 8443, which needs its firewall rule
+  ("RC stream 8443", any network).
 - If you set `OTA_PASSWORD` in `secrets.h`, it must match what the car runs.
 - A failed upload leaves the car on its current firmware. A bad image that
   uploads fine rolls back by itself (firmware ≥ 2.0.0).

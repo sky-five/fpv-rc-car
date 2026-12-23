@@ -8,7 +8,7 @@ laptop browser over WebRTC. Start with README.md; details in docs/ and firmware/
 - **The car's ESP32 has a dead USB port. OTA is the only way to flash it.**
   Never remove or weaken the "OTA rollback protection" section of
   `firmware/car_link_rx/car_link_rx.ino` (`verifyRollbackLater`, `startRollbackGuard`,
-  `confirmImageIfHealthy`). Anything that could stop the car from joining WiFi or
+  `confirmImageIfHealthy`) or safe mode. Anything that could stop the car from joining WiFi or
   running `ArduinoOTA.handle()` can brick it. Build with `python tools/flash.py
   --build-only` before proposing firmware changes. Never flash without the user's
   explicit go-ahead.
@@ -22,6 +22,8 @@ laptop browser over WebRTC. Start with README.md; details in docs/ and firmware/
 
 - The owner is not a coder and uses this without help. Everything must work from the desktop
   icon; problems must be explained on screen in plain words, never only in a terminal.
+- `rccar/wheel_feel.py` must always put the wheel back (900 degrees, no forces) and never write saved Fanatec
+  settings or game profiles. Never add a position-dependent push from the laptop: it vibrates.
 - Safety rules in `rccar/controls.py` and `wheel_reader.py` (neutral on trouble, untouched
   pedals = released, gas hold after a lost link) are tested. Keep them.
 - New setting = one line in `rccar/settings.py` plus the code that uses it.
@@ -39,7 +41,8 @@ laptop browser over WebRTC. Start with README.md; details in docs/ and firmware/
 
 ## Testing without hardware
 
-- `python -m unittest tests.test_controls` (instant): mapping, gearbox, setup wizard, tuning.
-- `python tests/e2e.py [screenshot folder]` (about 45 s): the whole app with a pretend car,
+- `python -m unittest tests.test_controls tests.test_firmware` (seconds): mapping, gearbox, setup wizard, tuning,
+  what is sent to the wheel, and the car's `drive.h` (needs Visual Studio's C++ compiler).
+- `python tests/e2e.py [screenshot folder]` (about 70 s): the whole app with a pretend car,
   wheel and phone in headless Edge. Own ports and state folder, safe next to the real app.
 - `python tools/sim_car.py` + the app: try the interface by hand.

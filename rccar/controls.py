@@ -9,14 +9,14 @@ Logitech G29 with H-shifter work out of the box (built-in profiles).
 Safety rules that live here:
   * a pedal that hasn't moved since it was plugged in counts as released
   * always start in neutral; any unplug or freeze goes back to neutral
-  * leaving neutral (to 1 or R) needs the gas released first
+  * leaving neutral (to 1 or R1) needs the gas released first
 """
 
 import json
 import os
 import time
 
-from . import config, protocol, settings
+from . import config, fanatec, protocol, settings
 
 PATH = os.path.join(config.STATE_DIR, "controls.json")
 
@@ -25,8 +25,18 @@ PEDAL_FULL = 0.96          # count 96% of travel as fully pressed
 GAS_LIFTED = 0.08          # below this the gas counts as released
 SHIFT_DEBOUNCE_S = 0.06
 
-# Extra things a button can do, besides driving. The cockpit/phone act on these.
-ACTIONS = ("neutral", "look_back", "headlights", "hud")
+# Everything a wheel button can do besides driving. Acted on by stream_server.py.
+ACTIONS = {
+    "neutral": "Stop: neutral", "look_back": "Look back (hold)", "slow": "Slow mode",
+    "limit_down": "Speed limit down", "limit_up": "Speed limit up",
+    "zoom_in": "Zoom in", "zoom_out": "Zoom out", "recentre": "Reset the view", "lens": "Next camera lens",
+    "headlights": "Headlights", "horn": "Horn", "menu": "Quick menu", "legend": "Show the button guide",
+    "guides": "Guide lines", "hud": "Hide dashboard", "photo": "Take a photo", "record": "Record video",
+}
+NAV = {"nav_left": (-1, 0), "nav_right": (1, 0), "nav_up": (0, 1), "nav_down": (0, -1)}
+# How much of the reverse speed setting each reverse gear can reach.
+REVERSE_SHARE = {6: 0.4, 7: 0.65, 8: 1.0}
+LOOK_DEADZONE = 0.15
 
 
 def clamp(v, lo, hi):
@@ -74,11 +84,14 @@ def missing_parts(profile, devs):
     return seen
 
 
-def _add_handbrake(p, devs):
-    hb = next((d for d in devs.values() if "handbrake" in d.name.lower() and d.axes), None)
-    if hb:
-        p["handbrake"] = {"dev": hb.key, "axis": 0, "rest": -1.0, "full": 1.0}
-    return p
+# ClubSport Formula rim, button numbers from its manual (the pictures are in rccar/web/wheel.js).
+_FORMULA = {"photo": 1, "look_back": 2, "legend": 3, "record": 4, "headlights": 7, "hud": 8, "guides": 9,
+            "horn": 10, "slow": 11, "lens": 12, "neutral": 22, "limit_down": 23, "limit_up": 24,
+            "menu": 25, "recentre": 26}
+
+
+def is_fanatec(dev):
+    return "fanatec" in dev.name.lower() and "wheel base" in dev.name.lower()
 
 
 def fanatec_profile(devs):
@@ -93,37 +106,53 @@ def fanatec_profile(devs):
     if base is None:
         return None
     k = base.key
-    return _add_handbrake({
+    return {
         "name": base.name,
         "steer": {"dev": k, "axis": 0, "left": -0.2, "center": 0.0, "right": 0.2},
         "gas": {"dev": k, "axis": 1, "rest": 1.0, "full": -0.96},
         "brake": {"dev": k, "axis": 5, "rest": 1.0, "full": -0.6},
-        "handbrake": None,
         "shift": {"mode": "paddles", "up": {"dev": k, "btn": 4}, "down": {"dev": k, "btn": 5}},
         "trim": {"left": {"dev": k, "hat": 0, "dir": [-1, 0]},
-                 "right": {"dev": k, "hat": 0, "dir": [1, 0]},
-                 "reset": {"dev": k, "hat": 0, "dir": [0, -1]}},
-    }, devs)
+                 "right": {"dev": k, "hat": 0, "dir": [1, 0]}, "reset": None},
+        "buttons": {**{a: {"dev": k, "btn": n - 1} for a, n in _FORMULA.items() if n <= len(base.buttons)},
+                    "zoom_in": {"dev": k, "hat": 0, "dir": [0, 1]},
+                    "zoom_out": {"dev": k, "hat": 0, "dir": [0, -1]}},
+        "look": {"dev": k, "x": 2, "y": 3},            # the left thumb stick
+    }
 
 
 def g29_profile(devs):
-    """Built-in mapping for the original Logitech G29 + H-shifter (+ USB handbrake)."""
+    """Built-in mapping for the original Logitech G29 + H-shifter."""
     wheel = next((d for d in devs.values() if "driving force" in d.name.lower()), None)
     if wheel is None or len(wheel.axes) < 3 or len(wheel.buttons) < 19:
         return None
     k = wheel.key
-    return _add_handbrake({
+    return {
         "name": wheel.name,
         "steer": {"dev": k, "axis": 0, "left": -0.98, "center": -0.016, "right": 0.95},
         "gas": {"dev": k, "axis": 1, "rest": 1.0, "full": -1.0},
         "brake": {"dev": k, "axis": 2, "rest": 1.0, "full": -1.0},
-        "handbrake": None,
         "shift": {"mode": "h", "dev": k,
                   "gates": {"12": 1, "13": 2, "14": 3, "15": 4, "16": 5, "17": 6, "18": 7}},
         "trim": {"left": {"dev": k, "hat": 0, "dir": [-1, 0]},
                  "right": {"dev": k, "hat": 0, "dir": [1, 0]},
                  "reset": {"dev": k, "hat": 0, "dir": [0, -1]}},
-    }, devs)
+    }
+
+
+def builtin_profile(devs):
+    return fanatec_profile(devs) or g29_profile(devs)
+
+
+def lock_degrees(profile, devs, s):
+    """How far a Fanatec base should let the wheel turn, end to end, so that it stops exactly
+    where the car's steering stops. NORMAL_RANGE = leave it alone (any other wheel)."""
+    d = devs.get(profile["steer"]["dev"])
+    if d is None or not is_fanatec(d) or not s["wheel_stop"]:
+        return fanatec.NORMAL_RANGE
+    b = profile["steer"]
+    full = abs(b["right"] - b["left"]) / 2 * fanatec.NORMAL_RANGE / (s["steer_sens"] / 100)
+    return int(clamp(full, fanatec.MIN_RANGE, fanatec.NORMAL_RANGE))
 
 
 def describe(b, devs):
@@ -142,20 +171,19 @@ def describe(b, devs):
 def bindings(p):
     """action -> binding, for every remappable control in a profile."""
     s, trim, extra = p["shift"], p.get("trim") or {}, p.get("buttons") or {}
-    out = {"steer": p["steer"], "gas": p["gas"], "brake": p["brake"], "handbrake": p.get("handbrake"),
-           "up": s.get("up"), "down": s.get("down")}
+    out = {"steer": p["steer"], "gas": p["gas"], "brake": p["brake"], "up": s.get("up"), "down": s.get("down")}
     out.update({"trim_" + k: trim.get(k) for k in ("left", "right", "reset")})
     out.update({k: extra.get(k) for k in ACTIONS})
     return out
 
 
-def from_bindings(b, name, shift=None):
+def from_bindings(b, name, shift=None, look=None):
     """The reverse of bindings(). shift: keep this shifter if no paddles are bound."""
     if b.get("up") and b.get("down"):
         shift = {"mode": "paddles", "up": b["up"], "down": b["down"]}
     s = b["steer"]
     return {"name": name, "steer": {k: s[k] for k in ("dev", "axis", "left", "center", "right")},
-            "gas": b["gas"], "brake": b["brake"], "handbrake": b.get("handbrake"), "shift": shift,
+            "gas": b["gas"], "brake": b["brake"], "shift": shift, "look": look,
             "trim": {k: b.get("trim_" + k) for k in ("left", "right", "reset")},
             "buttons": {k: b.get(k) for k in ACTIONS}}
 
@@ -165,7 +193,7 @@ def choose_profile(devs, profiles):
     for p in profiles:
         if not missing_parts(p, devs):
             return p, "", False
-    builtin = fanatec_profile(devs) or g29_profile(devs)
+    builtin = builtin_profile(devs)
     if builtin:
         return builtin, "", False
     if not devs:
@@ -232,15 +260,14 @@ def read_button(b, devs):
 
 
 class Gearbox:
-    """Sequential gears for paddles: (r2) <- R <- N -> 1 -> 2 -> 3 -> 4 -> 5, or R N D."""
+    """Sequential gears for paddles: R3 <- R2 <- R1 <- N -> 1 -> 2 -> 3 -> 4 -> 5, or R N D."""
 
     def __init__(self):
         self.gear = 0
 
     @staticmethod
     def sequence(s):
-        rev = [7, 6] if s["fast_reverse"] else [6]
-        return rev + [0] + ([5] if s["gearbox"] == "auto" else [1, 2, 3, 4, 5])
+        return [8, 0, 5] if s["gearbox"] == "auto" else [8, 7, 6, 0, 1, 2, 3, 4, 5]
 
     def shift(self, step, gas, s):
         """step +1/-1. Returns a message for the driver if the shift was refused."""
@@ -268,6 +295,8 @@ class Mapper:
         self.last_edge = {"up": -1.0, "down": -1.0}
         self.held = None                 # action buttons currently down
         self.actions = []                # (action, pressed) since last asked
+        self.menu = False                # quick menu open: the D-pad steers the menu, not the trim
+        self.look = (0.0, 0.0)           # thumb stick, right and down positive
         self.power, self.power_t = 0.0, clock()
         self.raw = (0.0, 0.0)            # steering and gas before tuning, for display
         self.notice = ""
@@ -304,7 +333,11 @@ class Mapper:
 
     def _buttons(self, devs):
         extra = self.p.get("buttons") or {}
-        held = {a for a in ACTIONS if read_button(extra.get(a), devs)}
+        held = {a for a in ACTIONS if not (self.menu and "hat" in (extra.get(a) or ()))
+                and read_button(extra.get(a), devs)}
+        if self.menu:
+            pad = self.p["steer"]["dev"]
+            held |= {a for a, d in NAV.items() if read_button({"dev": pad, "hat": 0, "dir": d}, devs)}
         if self.held is not None:
             for a in held ^ self.held:
                 self.actions.append((a, a in held))
@@ -315,6 +348,23 @@ class Mapper:
         out, self.actions = self.actions, []
         return out
 
+    def _look(self, devs):
+        b = self.p.get("look")
+        d = devs.get(b["dev"]) if b else None
+
+        def axis(a):
+            v = d.axes[a] if a < len(d.axes) and d.moved(a) else 0.0
+            return 0.0 if abs(v) < LOOK_DEADZONE else clamp((abs(v) - LOOK_DEADZONE) / 0.8, 0, 1) * (1 if v > 0 else -1)
+        self.look = (round(axis(b["x"]), 2), round(axis(b["y"]), 2)) if d else (0.0, 0.0)
+
+    def power_limit(self, gear):
+        """The most power this gear may use, 0..1."""
+        s = self.s
+        if gear in REVERSE_SHARE:
+            return s["reverse_top"] / 100 * REVERSE_SHARE[gear]
+        top = min(s["top_speed"], s["slow_speed"]) if s["slow_mode"] else s["top_speed"]
+        return top / 100 * gear / 5
+
     def _ramp(self, want, now):
         """Limit how fast power builds up; releasing the gas always acts at once."""
         ramp = self.s["throttle_ramp"]
@@ -323,7 +373,7 @@ class Mapper:
         return self.power
 
     def read(self, devs):
-        """(steer, drive, brake, handbrake, gear, flags) as packet integers."""
+        """(steer, drive, brake, 0, gear, flags) as packet integers. drive = exact motor power."""
         now, s = self.clock(), self.s
         gas = read_pedal(self.p["gas"], devs)
         gear = self._gear(devs, gas, now)
@@ -335,23 +385,18 @@ class Mapper:
                 self._say("Neutral: right paddle to go" if self.p["shift"]["mode"] == "paddles"
                           else "Neutral: pick a gear", now)
         else:
-            drive = self._ramp(tune_gas(gas, s), now)
+            drive = self._ramp(tune_gas(gas, s), now) * self.power_limit(gear)
             if gear in protocol.REVERSE_GEARS:
-                # The car already halves gear 6; ask for the rest of the way to the setting.
-                want = s["reverse_speed"] / 100
-                drive = -drive * (want if gear == 7 else min(1.0, want * 2))
-            else:
-                drive *= s["top_speed"] / 100
+                drive = -drive
         steer = read_steer(self.p["steer"], devs, s["steer_sens"] / 100)
         self.raw = (steer, gas)
-        trim = self.p.get("trim") or {}
+        self._look(devs)
+        trim = {} if self.menu else self.p.get("trim") or {}
         flags = ((protocol.FLAG_TRIM_L if read_button(trim.get("left"), devs) else 0)
                  | (protocol.FLAG_TRIM_R if read_button(trim.get("right"), devs) else 0)
                  | (protocol.FLAG_TRIM_RST if read_button(trim.get("reset"), devs) else 0))
         return (int(round(tune_steer(steer, s) * 1000)), int(round(drive * 1000)),
-                int(round(read_pedal(self.p["brake"], devs) * s["brake_strength"] * 10)),
-                int(round(read_pedal(self.p.get("handbrake"), devs) * s["handbrake_strength"] * 10)),
-                gear, flags)
+                int(round(read_pedal(self.p["brake"], devs) * s["brake_strength"] * 10)), 0, gear, flags)
 
     def current_notice(self):
         return self.notice if self.clock() < self.notice_until else ""

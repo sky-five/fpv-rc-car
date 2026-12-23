@@ -31,7 +31,10 @@ def _choice(key, label, default, options, help=""):
 SCHEMA = [
     {"tab": "driving", "title": "Speed", "items": [
         _slider("top_speed", "Top speed", 100, 10, 100, 5, "%", "Limits every forward gear."),
-        _slider("reverse_speed", "Reverse speed", 50, 10, 100, 5, "%"),
+        _slider("reverse_top", "Reverse speed", 35, 10, 100, 5, "%",
+                "Top speed of R3. R1 and R2 are slower, for careful parking."),
+        _toggle("slow_mode", "Slow mode", False, "A quick speed limit you can switch from the wheel."),
+        _slider("slow_speed", "Slow mode speed", 40, 10, 80, 5, "%"),
         _choice("throttle_curve", "Gas pedal feel", "normal",
                 [("gentle", "Gentle"), ("normal", "Normal"), ("sharp", "Sharp")],
                 "Gentle gives finer control at low speed."),
@@ -49,15 +52,19 @@ SCHEMA = [
                 "Raise it if the car wanders when you aren't steering."),
         _toggle("steer_invert", "Reverse steering direction", False),
     ]},
+    {"tab": "driving", "title": "Feel in the wheel (Fanatec)", "items": [
+        _toggle("wheel_stop", "Wheel stops where the car's steering stops", True,
+                "Only while RC Car runs. Your games and their Fanatec profiles stay as they are."),
+        _slider("wheel_force", "Force", 50, 0, 100, 5, "%",
+                "Pulls the wheel back to straight, firmer at speed, and shakes when something is wrong."),
+    ]},
     {"tab": "driving", "title": "Brakes", "items": [
         _slider("brake_strength", "Brake strength", 100, 10, 100, 5, "%"),
-        _slider("handbrake_strength", "Handbrake strength", 100, 10, 100, 5, "%"),
     ]},
     {"tab": "driving", "title": "Gears", "items": [
         _choice("gearbox", "Gearbox", "manual",
                 [("manual", "5 gears"), ("auto", "Simple: R - N - D")],
-                "Simple mode has one forward gear with full power."),
-        _toggle("fast_reverse", "Second, faster reverse gear", False),
+                "5 gears also has three slow reverse gears. Simple has one each way."),
         _toggle("lift_to_shift", "Must lift the gas to leave neutral", True,
                 "Safety: stops the car taking off when you select a gear."),
     ]},
@@ -78,6 +85,7 @@ SCHEMA = [
         _toggle("mirror", "Mirror left/right", False),
         _slider("brightness", "Brightness", 100, 50, 200, 5, "%"),
         _slider("contrast", "Contrast", 100, 50, 200, 5, "%"),
+        _toggle("guides", "Guide lines", False, "Shows where the car will go, like a parking camera."),
     ]},
     {"tab": "display", "title": "Dashboard", "items": [
         _toggle("hud", "Show dashboard", True),
@@ -110,13 +118,13 @@ SCHEMA = [
 
 PRESETS = {
     "beginner": {"label": "Beginner", "help": "Slow and forgiving", "values": {
-        "top_speed": 35, "reverse_speed": 30, "throttle_curve": "gentle", "throttle_ramp": 0.8,
+        "top_speed": 35, "reverse_top": 25, "throttle_curve": "gentle", "throttle_ramp": 0.8,
         "steer_expo": 40, "steer_limit": 80}},
     "normal": {"label": "Normal", "help": "Everyday driving", "values": {
-        "top_speed": 100, "reverse_speed": 50, "throttle_curve": "normal", "throttle_ramp": 0,
+        "top_speed": 100, "reverse_top": 35, "throttle_curve": "normal", "throttle_ramp": 0,
         "steer_expo": 0, "steer_limit": 100}},
     "sport": {"label": "Sport", "help": "Fast reactions", "values": {
-        "top_speed": 100, "reverse_speed": 100, "throttle_curve": "sharp", "throttle_ramp": 0,
+        "top_speed": 100, "reverse_top": 60, "throttle_curve": "sharp", "throttle_ramp": 0,
         "steer_expo": 0, "steer_limit": 100}},
 }
 

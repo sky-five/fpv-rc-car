@@ -8,8 +8,8 @@
   so from then on OTA is the only way in.
 - **2026-06-15 — first streaming prototype** (`rc_stream_v2`): phone camera →
   laptop over WebRTC, with a basic HUD.
-- **2026-06-16 — firmware reliability pass** (the image still on the car today;
-  built 19:49): modem power-save off, I²C at 400 kHz + slower OLED redraw,
+- **2026-06-16 — firmware reliability pass** (on the car
+  until 2026-12-23; built 19:49): modem power-save off, I²C at 400 kHz + slower OLED redraw,
   non-blocking WiFi recovery with network failover, max TX power, BOOT button
   toggles the OLED, 4 s task watchdog, telemetry v3 (RSSI, reset reason, free
   heap). Laptop side: `config.py`, `analyze_log.py`, per-drive CSV logs,
@@ -55,6 +55,17 @@
 - **2026-12-23 — phone app.** RC Car Camera for Android: no certificate warning, no code to scan,
   finds the laptop by itself. The laptop can start its own hotspot, shows live wheel bars on the
   start screen, and warns about the car's power dips and the phone's battery and heat.
+  Later that day, no new parts: **firmware 2.1.0 flashed over WiFi** (first 2.x on the car). Smaller
+  current peaks, WiFi that recovers by restarting its radio, dip and drop counts, info page on the
+  board's button. Telemetry v4. Fixed: a re-learned button took up to 2 s to save.
+- **2026-12-23 — firmware 3.0, wheel cockpit, app 2.0.** Car: driving in its own task, web page, WiFi setup
+  from a phone, history, menu on the board's button, 60× finer motor and steering signal. Laptop: picture of
+  the wheel with every button's job, quick menu, look-around, guide lines, photos, recordings, three slow
+  reverse gears, force and steering stop on Fanatec wheels; the handbrake is gone. Phone: draws nothing
+  while driving, restarts itself on a new WiFi.
+  - 3.0.0 froze within 20 s: the core's I2C driver waits forever when a more urgent task interrupts it. Safe
+    mode kept the car reachable, its crash record showed the line. Fixed in 3.0.3 (`oled.h`).
+  - Centring the wheel from the laptop made it vibrate around the middle. Only the base's own spring is used.
 
 ## What the drive logs say
 
@@ -62,7 +73,7 @@ From `tools/analyze_log.py` over the June–September logs:
 
 | Finding | Evidence | Status |
 |---|---|---|
-| Power sag reboots the car | `BROWNOUT` reset mid-drive on 2026-09-06; earlier `POWERON` reboots mid-drive | **Open**: add cap / UBEC (hardware.md) |
+| Power sag reboots the car | `BROWNOUT` reset mid-drive on 2026-09-06; earlier `POWERON` reboots mid-drive | **Eased** by firmware 2.1 and later; still open: check the servo, then cap / UBEC (hardware.md) |
 | No memory leak | free heap steady at 141–165 KB across multi-hour runs | fine |
 | Car-side loop freezes | dozens of >1 s telemetry gaps + pps spikes in June logs; near zero by September | fixed by the June reliability pass |
 | WiFi signal | car RSSI median −30 to −49 dBm; losses cluster at the weakest readings | fine up close; range-limited at the edges |
@@ -70,9 +81,7 @@ From `tools/analyze_log.py` over the June–September logs:
 
 ## Roadmap
 
-- [ ] **Flash firmware 2.0.0** (`python tools/flash.py`) to get rollback
-      protection before any other firmware work. The first flash of 2.0.0 is
-      the last unprotected one.
+- [x] Rollback protection on the car (2.1.0, 2026-12-23).
 - [ ] **Power fix** (hardware): 470–1000 µF + 0.1 µF at the ESP32 supply, or a
       separate 5 V UBEC. Confirmed needed by the brownout.
 - [ ] Put the phone on 5 GHz / pin the 2.4 GHz channel to get video off the

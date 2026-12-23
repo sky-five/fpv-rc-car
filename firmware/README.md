@@ -1,12 +1,12 @@
 # Firmware (ESP32, in the car)
 
-`car_link_rx/car_link_rx.ino` runs **in the car**. It receives 50 Hz control
-packets from the laptop over UDP, drives the steering servo and ESC, runs a
-failsafe, renders a 128×64 OLED dashboard, and sends telemetry back.
+`car_link_rx/` runs **in the car**. It receives control packets from the laptop over UDP, drives the
+steering servo and motor controller, stops the car when the laptop goes quiet, looks after its own
+WiFi, and has a small screen and web page.
 
 > **⚠️ This board's USB port is dead. OTA over WiFi is the only way to flash it.**
-> Anything that breaks WiFi or OTA would brick the car, so firmware 2.x carries
-> rollback protection (below). Keep it in every future version, and always flash
+> Anything that breaks WiFi or OTA would brick the car, so it carries
+> rollback protection and a safe mode (below). Keep both in every future version, and always flash
 > with `tools/flash.py`.
 
 ## Flashing (OTA)
@@ -48,12 +48,17 @@ always flash again. Verified at the binary level: in the linked ELF,
 `verifyRollbackLater` is the sketch's strong symbol (returns 1), and
 `initArduino()` calls it before its auto-approve path.
 
-The OLED shows `new fw: verifying` during the first boot of a new image.
+### Safe mode
 
-**Firmware 1.x** (on the car until 2.0.0 is flashed) has no rollback, so the
-**first** flash of 2.0.0 is unprotected. It's the same code as 1.x plus the
-rollback guard, the mDNS service record and the boot-screen version, and it
-compiles with no warnings. Every flash after that is protected.
+Three crashes in a row (without a healthy minute in between) start the car in safe mode: only WiFi and
+OTA run. The screen stays dark and it doesn't drive, but `tools/flash.py --ip <address>` works. Switch
+the car off and on to leave it. This is what saved the car from 3.0.0.
+
+### When it crashes
+
+The chip writes a full crash record to its `coredump` partition. Reading that back over WiFi
+(`esp_partition_read`, sent over UDP by a temporary build) and opening it with `xtensa-esp32-elf-gdb`
+and the matching `.elf` shows the exact line. The record contains WiFi passwords: never publish it.
 
 ### OTA password (optional)
 
@@ -66,10 +71,11 @@ to espota. The car picks up the new password from the flash that includes it.
 - **Board:** ESP32 (generic "ESP32 Dev Module"), Arduino-ESP32 core 3.3.10.
 - **Board options** (`FQBN` in `tools/flash.py`): 240 MHz, QIO 80 MHz, 4 MB,
   partition scheme **default** (two 1.25 MB OTA app slots + SPIFFS; needed for
-  OTA and rollback), PSRAM off. The image is ~1.03 MB (78% of a slot).
-- **Libraries** (Library Manager): `Adafruit GFX Library`, `Adafruit SSD1306`,
-  `ESP32Servo`. Built in: `WiFi`, `WiFiUdp`, `ArduinoOTA`, `ESPmDNS`, `Wire`,
-  `Preferences`.
+  OTA and rollback), PSRAM off. The image is ~1.05 MB (84% of a slot).
+- **Library** (Library Manager): `Adafruit GFX Library`. The rest comes with the core.
+- Don't bring back `Wire` for the screen: the core's I2C driver can wait forever when the driving task
+  interrupts it. `oled.h` drives the two pins itself. Don't bring back `ESP32Servo` either: its default
+  is 10 bits, steps of 20 µs. `pulse.h` has steps of 0.3 µs.
 
 ## Wiring / pins
 
@@ -77,56 +83,60 @@ to espota. The car picks up the new password from the flash that includes it.
 |---------------------|------|----------------------------------------------|
 | Steering servo (PWM)| 16   | `STEER_PIN`, 50 Hz, 1000–2000 µs, reversed   |
 | ESC throttle (PWM)  | 17   | `ESC_PIN`, 50 Hz, neutral 1500 µs            |
-| OLED SDA            | 21   | `Wire.begin(21, 22)`, 400 kHz                |
-| OLED SCL            | 22   |                                              |
-| OLED                | I²C  | SSD1306 128×64 @ `0x3C`                      |
-| BOOT button         | 0    | tap to toggle the OLED (off = zero I²C load) |
+| OLED SDA / SCL      | 21 / 22 | SSD1306 128×64 @ `0x3C`                  |
+| BOOT button         | 0    | tap: menu and next line. Hold and let go: pick. |
+| Extra button (optional) | any of 4 13 14 18 19 23 25 26 27 32 33 | to ground; works as "pick", found by itself |
 
 Power, grounding and the brownout story: [../docs/hardware.md](../docs/hardware.md).
 
-## Networking
+## How it is organised
 
-- WiFi credentials: `secrets.h` (gitignored). Two networks, tried in order. At
-  boot the car cycles the list until one connects, so it never gives up, because
-  it can't be reflashed any other way.
-- While connected: modem power-save off (`setSleep(false)`, kills periodic UDP
-  latency spikes), max TX power, auto-reconnect. If the link drops, the loop
-  calls the non-blocking `WiFi.begin()` on the **next** network every 12 s
-  (`WIFI_RETRY_MS`), so the car can fail over without ever stalling the
-  control loop.
-- mDNS: hostname `rc-car` (so `rc-car.local`), plus in 2.x a `_rccar._udp`
-  service with `fw=<version>` in its TXT record.
-- Telemetry goes to whoever sent the most recent valid control packet, which is
-  why the laptop can find the car by probing.
+| File | What |
+|---|---|
+| `drive.h` | commands → servo and motor. No Arduino code: tested on the PC by `tests/test_firmware.py` |
+| `net.h` | WiFi: scan, join the strongest known network, repair, setup WiFi |
+| `store.h` | settings, networks and history in flash; dip and crash counts in RTC memory |
+| `web.h`, `page.h` | the car's web page |
+| `screen.h`, `oled.h` | screen, menu, buttons |
+| `pulse.h` | servo and motor signal |
+
+Driving has its own task (priority 10, every 5 ms) that outranks everything else, so the screen, the web
+page and WiFi trouble can't delay it. If the main loop freezes for 12 s that task restarts the car, but
+only once it stands still.
 
 ## Driving behaviour
 
-- **Failsafe:** no valid packet for `FAILSAFE_MS` (250 ms) → hold the last
-  steering and freeze the throttle for `FAILSAFE_HOLD_MS` (350 ms, rides out RF
-  blips), then ESC neutral and steering centered. The OLED flashes `FAILSAFE`.
-- **Gears:** `0` neutral, `1–5` forward (output scales with gear/5), `6` "R"
-  slow reverse (0.5×), `7` "r2" full reverse (1.0×).
-- **Reverse arming:** brushed-ESC style: a 120 ms reverse "tap" at 1300 µs, an
-  80 ms gap, then reverse engages, so the ESC switches direction cleanly instead of
-  braking.
-- **Brake lockout ("x rev-armed" on the HUD):** after reverse, after a brake to a
-  stop, or after a failsafe, brake input is ignored until you drive forward again.
-  On a brushed ESC, "below neutral" from a standstill means *reverse*, so
-  braking there would back the car up.
-- **Brake / handbrake:** drive the ESC below neutral, linear and proportional
-  (`BRAKE_ABS 0`; the open-loop ABS pulsing is still in the code but off: no
-  wheel-speed feedback means it can't really prevent lockup).
-- **Slew limits:** steering 6000 µs/s, ESC 4000 µs/s, so nothing snaps.
-- **Steering trim:** d-pad ±2 µs per step (auto-repeat 120 ms, max ±120 µs),
-  down resets. Saved to NVS (`Preferences`, namespace `carlink`) 2 s after the
-  last change, restored at boot.
-- **Watchdog:** task WDT 4 s. A hung loop reboots the car instead of leaving
-  it dead. OTA pauses the watchdog while writing.
-- **OLED HUD (5 Hz):** gear, own IP, WiFi bars + RSSI, packet rate / FAILSAFE,
-  STR/THR/BRK/HB bars, trim, and "Scout", a little dog whose pose follows the
-  drive state (trot / brace / reverse / sit). A full-frame I²C flush blocks the
-  loop about 20–30 ms, which is why the rate is 5 Hz and why the BOOT button can
-  switch the screen off.
+- **Laptop goes quiet:** after 250 ms hold everything, 350 ms later motor neutral and wheels straight.
+  After 1.5 s of silence the gas has to be released before it moves again.
+- **Gears:** 0 neutral, 1–5 forward, 6–8 reverse R1–R3. From a version 2 laptop, `drive` is the exact
+  motor power; the gear only gives the direction.
+- **Reverse:** brushed-ESC style: a 120 ms tap back, an 80 ms pause, then reverse engages.
+- **Brake after reverse or a stop** is ignored until you drive forward again: on a brushed ESC,
+  "below neutral" from standstill means reverse.
+- **Trim** ±2 µs per press, saved 2 s after the last change.
+
+## WiFi
+
+- Networks from `secrets.h`, plus up to six added on the car's page. The strongest one wins.
+- Lost: rejoin at once, then scan again. Still nothing: a 0.2 s deep sleep, which also restarts the
+  radio. Then it opens its own WiFi, **RC-Car**, with a QR code on the screen, so a phone can tell it
+  about a new network. It keeps trying the known ones meanwhile.
+- Transmit power follows the signal (11, 15 or 19.5 dBm). `rc-car.local`, and an mDNS service
+  `_rccar._udp` with `fw=<version>`.
+
+## The car's page
+
+`http://rc-car.local`, or Settings > Car on the laptop: steering travel and direction, motor power,
+WiFi networks, history, a steering test, update by file, undo update. Changes need the header `X-RC: 1`,
+which other websites can't send. Anyone on the same WiFi can use the page, just as they could drive.
+
+## Living with a weak supply
+
+The servo, motor and WiFi peaking together can pull the board's 5 V down until it resets. Without new
+parts, the firmware keeps those peaks smaller and apart: CPU at 160 MHz, WiFi power only as high as
+needed, the servo starts after WiFi and rests when parked, motor power is eased in. After a power dip it
+drives more gently, after the second it limits the motor to 70 %, after the third to 50 %, and gives a
+step back after every three minutes without one. It can't fix a loose wire or a binding servo.
 
 ## Wire protocol
 

@@ -7,7 +7,8 @@ let ws, S = {}, status = null, camcaps = {};
 let hideStart = false, forcePhone = false, videoPlaying = false, stopped = false;
 let lastTele = 0, tele = null, videoText = "", phoneInfo = null, dipUntil = 0;
 const POWER_DIP = 9;               // the car's board restarted because its voltage dropped
-const listeners = { setup: [], live: [], settings: [], status: [], camcaps: [] };
+let look = { x:0, y:0, z:1 };       // looking around with the thumb stick
+const listeners = { setup: [], live: [], settings: [], status: [], camcaps: [], pressed: [], look: [], said: [], wheelbutton: [] };
 const on = (type, fn) => listeners[type].push(fn);
 const emit = (type, d) => listeners[type].forEach((fn) => fn(d));
 
@@ -113,28 +114,32 @@ setInterval(async () => {          // "connected" isn't enough: frames must keep
 // ---------------------------------------------------------------- dashboard
 const mid = (el, x) => { x = Math.max(-1, Math.min(1, x)); el.style.left = (x < 0 ? 50 + x * 50 : 50) + "%"; el.style.width = Math.abs(x) * 50 + "%"; };
 const bar = (el, x) => { el.style.width = Math.max(0, Math.min(1, x)) * 100 + "%"; };
-const gearName = (g) => g === 0 ? "N" : g === 6 ? "R" : g === 7 ? "R2" : S.gearbox === "auto" ? "D" : String(g);
+const gearName = (g) => g === 0 ? "N" : g >= 6 ? (S.gearbox === "auto" ? "R" : "R" + (g - 5)) : S.gearbox === "auto" ? "D" : String(g);
 
 function drawGear(g) {
   $("gear").textContent = gearName(g);
   $("gear").classList.toggle("rev", g >= 6);
-  $("gearsub").textContent = g === 0 ? "neutral" : g >= 6 ? "reverse" : "forward";
+  $("gearsub").textContent = g === 0 ? "neutral" : g >= 6 ? "reverse" : S.slow_mode ? `slow, ${Math.min(S.slow_speed, S.top_speed)}%` : S.top_speed < 100 ? `limit ${S.top_speed}%` : "forward";
 }
 
 function onTelemetry(d) {
   if (d.reset === POWER_DIP && (!tele || tele.reset !== POWER_DIP || d.seq < tele.seq)) dipUntil = performance.now() + 12000;
   tele = d; lastTele = performance.now();
   mid($("f_steer"), d.steer / 1000); mid($("f_power"), d.escOff / 500);
-  bar($("f_brake"), Math.max(d.brake, d.handbrake) / 1000);
+  bar($("f_brake"), d.brake / 1000);
   const lvl = !d.link || !d.rssi ? 0 : d.rssi >= -55 ? 4 : d.rssi >= -65 ? 3 : d.rssi >= -75 ? 2 : 1;
   $("wifibars").className = "wifi l" + lvl;
   engine(Math.abs(d.escOff) / 500);
 }
 
-function applySettings() {
-  const side = S.rotation === "90" || S.rotation === "270";
+function placeVideo() {
+  const side = S.rotation === "90" || S.rotation === "270", { x, y, z } = look, pan = (z - 1) * 50;
   v.style.width = side ? "100vh" : "100vw"; v.style.height = side ? "100vw" : "100vh";
-  v.style.transform = `translate(-50%,-50%) scaleX(${S.mirror ? -1 : 1}) rotate(${S.rotation}deg)`;
+  v.style.transform = `translate(-50%,-50%) translate(${-x * pan}vw,${-y * pan}vh) scale(${S.mirror ? -z : z},${z}) rotate(${S.rotation}deg)`;
+}
+
+function applySettings() {
+  placeVideo();
   v.style.objectFit = S.fit === "fit" ? "contain" : "cover";
   v.style.filter = S.brightness === 100 && S.contrast === 100 ? "" : `brightness(${S.brightness}%) contrast(${S.contrast}%)`;
   const root = document.documentElement.style;
@@ -154,10 +159,10 @@ function checks() {
     : w.ok ? ["ok", w.name] : ["bad", w.problem + (w.needsSetup ? "" : " Turn it on, and check it's in PC mode.")];
   const car = !c ? ["wait", "Starting…"]
     : c.netError ? ["bad", "This laptop has no network. Join your home WiFi."]
-    : c.state === "live" ? ["ok", `Connected${tele && tele.rssi > -72 ? "" : ", weak signal"}${tele && tele.reset === POWER_DIP ? ". Its power dipped and it restarted: charge the battery and check the power wires." : ""}`]
+    : c.state === "live" ? ["ok", `Connected${tele && tele.rssi > -72 ? "" : ", weak signal"}${carPower()}`]
     : c.state === "failsafe" ? ["wait", "Found it, connecting…"]
     : status.hotspot ? ["bad", status.hotspot]
-    : ["wait", net ? "Looking for it. Switch the car on and wait 30 seconds. If its little screen stays on “Switch ESC ON to arm”, it can't find its WiFi: turn on the WiFi or hotspot it knows."
+    : ["wait", net ? "Looking for it. Switch the car on and wait 30 seconds. If its little screen stays on “Looking for WiFi”, it can't find its WiFi: turn on the WiFi or hotspot it knows."
                    : "This laptop isn't on a network. Join your home WiFi."];
   const i = status && status.phone && phoneInfo;
   const phone = status && status.phone ? ["ok", i ? `Connected, battery ${i.battery}%${i.charging ? ", charging" : ""}${phoneTrouble() ? ". " + phoneTrouble() : ""}` : "Connected"]
@@ -166,9 +171,17 @@ function checks() {
   return [["Wheel and pedals", ...wheel], ["Car", ...car], ["Phone camera", ...phone], ["Video", ...video]];
 }
 
+// After repeated power dips the car limits its own motor for a while.
+function carPower() {
+  if (!tele) return "";
+  if (tele.power < 100) return `. Its power dipped ${tele.dips} times, so it limits the motor to ${tele.power}%. ` +
+    (tele.ver >= 5 ? "It gives the power back step by step when it stays steady." : "Switch the car off and on for full power.");
+  return tele.reset === POWER_DIP ? ". Its power dipped and it restarted. If it keeps happening, check the power wires and that the steering moves freely." : "";
+}
+
 function phoneTrouble() {
   const i = status && status.phone && phoneInfo;
-  return !i ? "" : i.temp >= 46 ? `The phone is hot (${Math.round(i.temp)}°C): let it cool down` : i.battery <= 15 && !i.charging ? `The phone's battery is low (${i.battery}%)` : "";
+  return !i ? "" : i.heat >= 4 || i.temp >= 46 ? `The phone is hot (${Math.round(i.temp)}°C): let it cool down` : i.battery <= 15 && !i.charging ? `The phone's battery is low (${i.battery}%)` : "";
 }
 
 let wasLive = false, lastDraw = "";
@@ -181,6 +194,8 @@ function refresh() {
   drawGear(c ? c.gear : 0);
   $("vstat").textContent = videoPlaying ? videoText : "no video";
   $("linktxt").textContent = c && c.state === "live" ? (tele ? tele.rssi + " dBm" : "car") : "no car";
+  const i = status && status.phone && phoneInfo;
+  $("pstat").textContent = i ? `phone ${i.battery}%${i.charging ? ", charging" : i.hours ? ` · ${i.hours} h left` : ""}` : ""; show("pstat", !!i);
   const html = JSON.stringify(list);
   if (html !== lastDraw) {
     lastDraw = html;
@@ -210,7 +225,7 @@ function refresh() {
   $("banner").textContent = bad; const menu = !$("settings").classList.contains("hidden") || !$("wizard").classList.contains("hidden");
   show("banner", !!bad && !menu);
   const live = !!(c && c.state === "live");
-  const hint = live && c.notice || live && performance.now() < dipUntil && "The car's power dipped and it restarted. Charge its battery." || phoneTrouble();
+  const hint = live && c.notice || live && performance.now() < dipUntil && "The car's power dipped and it restarted." + (tele && tele.power < 100 ? ` Motor limited to ${tele.power}%.` : "") || phoneTrouble();
   $("toast").textContent = hint || ""; show("toast", !!hint && driving && !menu);
   if (wasLive && !live && S.alarm) beep();
   if (live) wasLive = true; else if (!c) wasLive = false;

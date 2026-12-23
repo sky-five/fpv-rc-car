@@ -2,12 +2,13 @@
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const btn = (text, fn, cls) => { const b = el("button", cls, text); b.onclick = fn; return b; };
 
-const TABS = [["driving", "Driving"], ["controls", "Controls"], ["video", "Video"], ["display", "Display and sound"], ["connection", "Connection"]];
+const TABS = [["driving", "Driving"], ["controls", "Controls"], ["car", "Car"], ["video", "Video"], ["display", "Display and sound"], ["connection", "Connection"]];
 const CONTROLS = [
-  ["Driving", [["steer", "Steering"], ["gas", "Gas"], ["brake", "Brake"], ["handbrake", "Handbrake"], ["up", "Gear up"], ["down", "Gear down"], ["neutral", "Jump to neutral"]]],
-  ["Extra buttons", [["look_back", "Look back (hold)"], ["headlights", "Headlights on/off"], ["hud", "Show/hide dashboard"], ["trim_left", "Trim left"], ["trim_right", "Trim right"], ["trim_reset", "Trim reset"]]],
+  ["Driving", [["steer", "Steering"], ["gas", "Gas"], ["brake", "Brake"], ["up", "Gear up"], ["down", "Gear down"], ["neutral", "Stop: neutral"], ["slow", "Slow mode"], ["limit_down", "Speed limit down"], ["limit_up", "Speed limit up"], ["trim_left", "Trim left"], ["trim_right", "Trim right"], ["trim_reset", "Trim reset"]]],
+  ["Camera", [["look_back", "Look back (hold)"], ["zoom_in", "Zoom in"], ["zoom_out", "Zoom out"], ["recentre", "Reset the view"], ["lens", "Next camera lens"], ["headlights", "Headlights"], ["horn", "Horn (from the phone)"], ["photo", "Take a photo"], ["record", "Record video"]]],
+  ["Screen", [["menu", "Quick menu"], ["legend", "Show the button guide"], ["guides", "Guide lines"], ["hud", "Hide dashboard"]]],
 ];
-const CAN_CLEAR = ["handbrake", "neutral", "look_back", "headlights", "hud", "trim_left", "trim_right", "trim_reset"];
+const MUST_HAVE = ["steer", "gas", "brake", "up", "down"];
 
 let META = null, tab = "driving", updaters = [], liveTimer = null, autoSetupDone = false;
 const meta = api("/api/settings").then((d) => { META = d; S = d.values; applySettings(); }).catch(() => {});
@@ -72,24 +73,25 @@ const PAGES = {
   controls(page) {
     const top = el("p", "note"), body = el("div"); page.append(el("h3", "", "Your wheel"), top);
     const bars = {};
-    [["steer", "Steer", 1], ["gas", "Gas"], ["brake", "Brake"], ["handbrake", "Handbrake"]].forEach(([k, name, m]) => {
+    [["steer", "Steer", 1], ["gas", "Gas"], ["brake", "Brake"]].forEach(([k, name, m]) => {
       const g = el("div", "g"), t = el("div", "track" + (m ? " mid" : "")), f = el("div", "fill" + (k === "gas" || m ? "" : " red"));
       g.style.gridTemplateColumns = "90px 1fr"; t.append(f); g.append(el("span", "", name), t); page.append(g); bars[k] = f;
     });
-    page.append(el("p", "note", "Press things: the bars should follow. To change one, click Change."), body);
-    onLive = (d) => { mid(bars.steer, d.steer / 1000); bar(bars.gas, d.gas / 1000); bar(bars.brake, d.out[2] / 1000); bar(bars.handbrake, d.out[3] / 1000); };
+    const pic = el("div"); page.append(pic, el("p", "note", "Press things: the bars should follow and the buttons light up. To change one, click Change below."), body);
+    onLive = (d) => { mid(bars.steer, d.steer / 1000); bar(bars.gas, d.gas / 1000); bar(bars.brake, d.out[2] / 1000); };
     let drawn = null;
     const draw = () => {
       const w = status && status.car && status.car.wheelInfo, key = JSON.stringify(w || null);
       if (key === drawn) return; drawn = key;
       top.textContent = !w ? "Starting…" : w.ok ? w.name : w.problem;
+      wheelPicture(pic); lightUp();
       body.replaceChildren();
       if (w && w.ok) CONTROLS.forEach(([title, rows]) => {
         body.append(el("h3", "", title));
         rows.filter(([k]) => w.shifter !== "h" || !["up", "down", "neutral"].includes(k)).forEach(([k, name]) => {
           const c = el("div", "ctl"), now = w.bindings[k];
           c.append(el("span", now ? "" : "dim", now || "not set"));
-          if (now && CAN_CLEAR.includes(k)) c.append(btn("Clear", () => setup("clear:" + k), "quiet"));
+          if (now && !MUST_HAVE.includes(k)) c.append(btn("Clear", () => setup("clear:" + k), "quiet"));
           c.append(btn(now ? "Change" : "Set", () => setup("learn:" + k)));
           body.append(row(name, "", c));
         });
@@ -104,6 +106,16 @@ const PAGES = {
     page.append(el("h3", "", "Straight-line trim"), row("Car pulls to one side?", "Nudge it until it drives straight. The car remembers this.", trim));
     updaters.push(() => { val.textContent = tele && status && status.car && status.car.state === "live" ? (tele.trim > 0 ? "+" : "") + tele.trim : "no car"; });
     const live = () => send({ type:"live" }); live(); liveTimer = setInterval(live, 1000);
+  },
+  car(page) {
+    page.append(el("h3", "", "The car's own settings"));
+    const box = el("div"); page.append(box); let shown = null;
+    updaters.push(() => {
+      const c = status && status.car, ip = c && c.state === "live" && tele && tele.ver >= 5 ? c.ip : c && c.state === "live" ? "old" : "";
+      if (ip === shown) return; shown = ip; box.replaceChildren();
+      if (!ip || ip === "old") { box.append(el("p", "note", ip ? "This car runs older software without its own settings page." : "Shows here as soon as the car is connected.")); return; }
+      const f = el("iframe"); f.id = "carpage"; f.title = "Car settings"; f.src = `http://${ip}/`; box.append(f);
+    });
   },
   video(page) {
     groups(page, "video");
@@ -123,7 +135,7 @@ const PAGES = {
     const go = btn("Find the problem", async () => { go.disabled = true; go.textContent = "Checking… about 20 seconds";
       try { rep.textContent = (await api("/api/doctor", {})).text; } catch (e) { rep.textContent = e.message; }
       rep.classList.remove("hidden"); go.disabled = false; go.textContent = "Check again"; }, "primary"); go.id = "b_find";
-    const d = el("div", "row"); d.style.margin = "8px 0 16px"; d.append(go, btn("Restart the app", () => api("/api/app", { do:"restart" }).catch(() => {})), btn("Open drive logs", () => api("/api/app", { do:"logs" }).catch((e) => fail(e.message))));
+    const d = el("div", "row"); d.style.margin = "8px 0 16px"; d.append(go, btn("Restart the app", () => api("/api/app", { do:"restart" }).catch(() => {})), btn("Open drive logs", () => api("/api/app", { do:"logs" }).catch((e) => fail(e.message))), btn("Open photos and videos", () => api("/api/app", { do:"media" }).catch((e) => fail(e.message))));
     page.append(d, rep, el("h3", "", "Phone"), el("p", "note", "Use the RC Car Camera app on the phone: no codes, no warnings. In a browser instead, you can stop the certificate warning: open this address on the phone once and install the file (Settings, Security, Install a certificate, CA certificate):"));
     const ca = el("p"); page.append(ca); updaters.push(() => { const u = status && status.phoneUrls && status.phoneUrls[0]; ca.textContent = u ? u.url.replace("/phone", "/ca.crt") : "no network"; });
     groups(page, "connection");
@@ -155,7 +167,7 @@ on("setup", (d) => {
   if (!d.active) { clearInterval(ping); ping = null; if (was) refresh(); return; }
   $("wz_steps").textContent = d.full ? `Step ${d.i + 1} of ${d.n}` : "Change control";
   $("wz_title").textContent = d.title; $("wz_hint").textContent = d.hint; $("wz_err").textContent = d.error;
-  const t = d.step === "test"; show("wz_test", t); show("wz_move", ["left", "right", "center", "gas", "brake", "handbrake"].includes(d.step));
+  const t = d.step === "test"; show("wz_test", t); show("wz_move", ["left", "right", "center", "gas", "brake"].includes(d.step));
   bar($("wz_move").firstElementChild, d.movement);
   show("wz_ok", d.canConfirm); show("wz_save", t); $("wz_save").disabled = !d.canSave; show("wz_skip", d.canSkip); show("wz_back", d.i > 0);
   if (t) { const l = d.live; mid($("t_steer"), l.steer); bar($("t_gas"), l.gas); bar($("t_brake"), l.brake); $("t_gear").textContent = gearName(l.gear);
@@ -170,8 +182,10 @@ on("status", (d) => {              // a wheel we've never seen: start the setup 
 addEventListener("keydown", (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA)$/.test(e.target.tagName) && e.key !== "Escape") return;
   const inMenu = !$("settings").classList.contains("hidden");
-  if (e.key === "Escape") { if (wz) setup("cancel"); else if (inMenu) closeSettings(); else openSettings(); }
+  if (e.key === "Escape") { if (wz) setup("cancel"); else if (menuOpen) openMenu(false); else if (!$("legend").classList.contains("hidden")) showGuide(false); else if (inMenu) closeSettings(); else openSettings(); }
   else if (wz || inMenu) return;
+  else if (menuOpen && e.key.startsWith("Arrow")) { const a = "nav_" + e.key.slice(5).toLowerCase(); emit("wheelbutton", { action:a, down:true }); emit("wheelbutton", { action:a, down:false }); }
+  else if (e.key === "q") openMenu(!menuOpen); else if (e.key === "b") showGuide($("legend").classList.contains("hidden")); else if (e.key === "p") takePhoto();
   else if (e.key === "f") fullscreen(); else if (e.key === "h") set("hud", !S.hud);
   else if (e.key === "r") set("rotation", String((+S.rotation + 90) % 360)); else if (e.key === "m") set("mirror", !S.mirror);
   else return;

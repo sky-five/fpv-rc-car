@@ -2,6 +2,7 @@
 End-to-end check with no hardware: fake car + fake wheel + two real (headless) browsers,
 one of them playing the phone with a fake camera. Uses its own ports and state folder, so
 it can run next to the real app.      python tests/e2e.py [screenshot folder]
+Several at once: give each its own ports with RC_E2E_SHIFT=10, 20, ...
 """
 import asyncio
 import base64
@@ -19,6 +20,7 @@ EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 BASE, TWIN = "g|8|108|1", "g|12|63|4"
 NAME = "FANATEC ClubSport Wheel Base V2.5"
 NOWIN = subprocess.CREATE_NO_WINDOW
+SHIFT = int(os.environ.get("RC_E2E_SHIFT", 0))
 
 
 # A drawn camera. Edge's own fake device sometimes ends by itself after a second.
@@ -59,9 +61,19 @@ class Wheel:
                     self.moved.append(a)
                 self.write(); await asyncio.sleep(0.03)
 
-    async def press(self, b):
-        self.down = [b]; self.write(); await asyncio.sleep(0.12)
+    async def press(self, b, hold=0.12):
+        self.down = [b]; self.write(); await asyncio.sleep(hold)
         self.down = []; self.write(); await asyncio.sleep(0.15)
+
+    async def pad(self, x, y):
+        self.hat = [x, y]; self.write(); await asyncio.sleep(0.12)
+        self.hat = [0, 0]; self.write(); await asyncio.sleep(0.15)
+
+    def ranges(self):
+        """Every steering range sent to the wheel, in degrees."""
+        with open(self.path + ".sent") as f:
+            sent = [bytes.fromhex(x) for x in f.read().split()]
+        return [d[3] | d[4] << 8 for d in sent if d[1:3] == b"\xf8\x81"]
 
 
 class Page:
@@ -129,9 +141,9 @@ async def main(shots):
     procs = []
     tmp = tempfile.mkdtemp(prefix="rc-e2e-")
     wheel = Wheel(os.path.join(tmp, "wheel.json"))
-    env = dict(os.environ, RC_CAR_PORT="4299", RC_TELE_PORT="5099", RC_HTTPS_PORT="8499", RC_LOCAL_PORT="8498",
+    env = dict(os.environ, RC_CAR_PORT=str(4299 + SHIFT), RC_TELE_PORT=str(5099 + SHIFT), RC_HTTPS_PORT=str(8499 + SHIFT), RC_LOCAL_PORT=str(8498 + SHIFT),
                RC_STATE_DIR=os.path.join(tmp, "state"), RC_LOG_DIR=os.path.join(tmp, "logs"),
-               RC_FAKE_WHEEL=wheel.path, RC_CAR_IP="127.0.0.1", PYTHONIOENCODING="utf-8")
+               RC_MEDIA_DIR=os.path.join(tmp, "media"), RC_FAKE_WHEEL=wheel.path, RC_CAR_IP="127.0.0.1", PYTHONIOENCODING="utf-8")
     log = open(os.path.join(tmp, "app.log"), "w", encoding="utf-8")
 
     def run(*a):
@@ -144,11 +156,11 @@ async def main(shots):
         async with aiohttp.ClientSession() as s:
             for _ in range(80):
                 try:
-                    async with s.get("http://127.0.0.1:8498/api/status") as r:
+                    async with s.get(f"http://127.0.0.1:{8498 + SHIFT}/api/status") as r:
                         await r.json(); break
                 except aiohttp.ClientError:
                     await asyncio.sleep(0.1)
-            p, ui = await browser(s, tmp, 9331, "http://127.0.0.1:8498/"); procs.append(p)
+            p, ui = await browser(s, tmp, 9331 + SHIFT, f"http://127.0.0.1:{8498 + SHIFT}/"); procs.append(p)
             shot = (lambda n: ui.shot(os.path.join(shots, n + ".png"))) if shots else (lambda n: asyncio.sleep(0))
 
             print("first start")
@@ -156,7 +168,7 @@ async def main(shots):
             await wheel.axis(5, -1)
             await ui.until("!$('try').classList.contains('hidden') && parseFloat($('y_brake').style.width)>90", "start screen shows the pedals moving")
             await asyncio.sleep(0.4); await shot("1-start"); await wheel.axis(5, 1)
-            p, ph = await browser(s, tmp, 9332, "https://127.0.0.1:8499/phone"); procs.append(p)
+            p, ph = await browser(s, tmp, 9332 + SHIFT, f"https://127.0.0.1:{8499 + SHIFT}/phone"); procs.append(p)
             await ph.until("typeof goBtn==='object' && document.readyState==='complete'", "phone page")
             await ph.js(CAMERA)
             await ph.js("goBtn.click(); goBtn.click()")      # an impatient double tap
@@ -180,23 +192,56 @@ async def main(shots):
             await shot("2-driving")
             await wheel.axis(1, 1); await wheel.axis(0, 0)
             for _ in range(3): await wheel.press(5)
-            await ui.until("$('gear').textContent==='R'", "left paddle down to reverse")
+            await ui.until("$('gear').textContent==='R1'", "left paddle down to reverse")
             await ph.until("curFacing==='user'", "phone flips to the rear view")
-            await wheel.press(4)
+            await wheel.press(5); await wheel.press(5); await wheel.axis(1, -1)
+            await ui.until("$('gear').textContent==='R3' && tele.escOff===-175", "three reverse gears, the fastest at 35%")
+            await wheel.axis(1, 1)
+            for _ in range(3): await wheel.press(4)
+            await ph.until("curFacing==='environment'", "and back to the front view")
             await wheel.axis(1, -1); await wheel.press(4)
             await ui.until("/Lift off/.test($('toast').textContent)", "refuses 1st gear with the gas down, and says why")
             await wheel.axis(1, 1)
+            assert wheel.ranges()[-1] == 180, wheel.ranges()
+            print("  ok    the wheel stops at 180 degrees while driving")
+
+            print("wheel buttons")
+            await wheel.press(2); await ui.until("!$('legend').classList.contains('hidden') && document.querySelectorAll('.rim .lab').length>=20", "button guide opens")
+            wheel.down = [6]; wheel.write(); await ui.until("document.querySelectorAll('.rim .on').length===2", "a pressed button lights up")
+            await shot("8-guide"); wheel.down = []; wheel.write()
+            await ui.until("S.headlights===true", "and does its job"); await wheel.press(6)
+            await wheel.press(2); await ui.until("$('legend').classList.contains('hidden')", "guide closes")
+            await wheel.press(22); await ui.until("S.top_speed===95 && /95%/.test($('said').textContent)", "speed limit from the wheel")
+            await wheel.press(23); await ui.until("S.top_speed===100", "and back up")
+            await wheel.pad(1, 0); await ui.until("tele.trim===2", "D-pad trims the steering"); await wheel.pad(-1, 0)
+            await wheel.press(24); await ui.until("menuOpen && !$('menu').classList.contains('hidden')", "quick menu opens")
+            await asyncio.sleep(0.2); await wheel.pad(0, -1); await ui.until("menuAt===1", "D-pad moves in the menu")
+            await wheel.pad(1, 0); await ui.until("S.reverse_top===40 && tele.trim===0", "changes a value, and doesn't trim"); await shot("9-menu")
+            await wheel.pad(-1, 0); await wheel.press(24); await ui.until("!menuOpen", "menu closes")
+            await wheel.axis(2, 1); await ui.until("look.x===1 && /-35/.test(v.style.transform)", "thumb stick looks around"); await wheel.axis(2, 0)
+            await wheel.press(8); await ui.until("S.guides && $('ln_l').getAttribute('d')", "guide lines"); await shot("10-lines"); await wheel.press(8)
+            await wheel.press(10); await ui.until("S.slow_mode", "slow mode"); await wheel.press(10)
+            wheel.down = [9]; wheel.write(); await ph.until("!!hornOn", "horn sounds on the phone"); wheel.down = []; wheel.write(); await ph.until("!hornOn", "and stops")
+            await wheel.press(0); await wheel.press(3); await ui.until("!!recorder", "recording")
+            await asyncio.sleep(2.5); await wheel.press(3); await ui.until("!recorder && /Video saved/.test($('said').textContent)", "recording saved")
+            media = {os.path.splitext(n)[1]: os.path.getsize(os.path.join(tmp, "media", n)) for n in os.listdir(os.path.join(tmp, "media"))}
+            assert media.get(".jpg", 0) > 5000 and max(media.get(".mp4", 0), media.get(".webm", 0)) > 20000, media
+            print("  ok    photo and video files are there", media)
+            await wheel.press(4); await wheel.press(21); await ui.until("$('gear').textContent==='N'", "stop button: neutral")
+            await ph.js("dim(true)"); await asyncio.sleep(1.5)
+            await ui.until("videoPlaying && frozenSince===0", "phone draws nothing, picture keeps coming"); await ph.js("dim(false)")
+            assert await ph.js("!!preview.srcObject"), "preview back"
 
             print("settings")
             await ui.js("openSettings('driving')")
-            await ui.until("document.querySelectorAll('.set').length>=12", "settings page built")
+            await ui.until("document.querySelectorAll('.set').length>=14", "settings page built")
             await asyncio.sleep(0.3); await shot("3-settings-driving")
             await ui.js("[...document.querySelectorAll('.modes button')][0].click()")
             await ui.until("S.top_speed===35 && document.querySelector('.modes button').getAttribute('aria-pressed')==='true'", "Beginner mode")
             await wheel.press(4); await wheel.axis(1, -1)
             await ui.until("tele.gear===1 && tele.escOff===35", "speed limit reaches the car", 5)
             await wheel.axis(1, 1); await wheel.press(5)
-            for t in ("video", "display", "connection", "controls"):
+            for t in ("car", "video", "display", "connection", "controls"):
                 await ui.js(f"openSettings('{t}')"); await asyncio.sleep(0.4); await shot("4-settings-" + t)
             await ui.js("set('quality','480'); set('headlights',true)")
             await ph.until("curQuality==='480' && desiredTorch===true", "camera settings reach the phone")
@@ -213,7 +258,7 @@ async def main(shots):
             await ui.js("setup('start')")
             script = [("up", wheel.press(4)), ("down", wheel.press(5)), ("left", wheel.axis(0, -0.3)), (None, wheel.press(4)),
                       ("right", wheel.axis(0, 0.3)), (None, wheel.press(4)), ("center", wheel.axis(0, 0)), (None, wheel.press(4)),
-                      ("gas", wheel.axis(1, -1, 1)), ("brake", wheel.axis(5, -0.4, 1)), ("handbrake", wheel.press(4)), ("trim_left", wheel.press(4))]
+                      ("gas", wheel.axis(1, -1, 1)), ("brake", wheel.axis(5, -0.4, 1)), ("trim_left", wheel.press(4))]
             for step, act in script:
                 if step:
                     await ui.until(f"wz && wz.step==='{step}'", "setup: " + step)
@@ -236,8 +281,9 @@ async def main(shots):
             await ui.until("/Lost the car/.test($('banner').textContent)", "car lost: warning"); await shot("7-car-lost")
             await wheel.press(4); await wheel.axis(1, -1)
             await asyncio.sleep(1.2)
-            car = run("tools/sim_car.py")
+            car = run("tools/sim_car.py", "--dips", "2")
             await ui.until("status.car.state==='live' && tele.gear===1", "car back by itself")
+            await ui.until("/limits the motor to 70%/.test(checks()[1][2])", "explains the power dips and the motor limit")
             await asyncio.sleep(0.5)
             assert await ui.js("tele.escOff") == 0, "car must not take off with the gas already down"
             print("  ok    no take-off: gas has to be released first")
@@ -245,21 +291,23 @@ async def main(shots):
             await wheel.axis(1, 1, -1); await ui.until("tele.escOff>0", "then it drives")
 
             print("phone app download")
-            async with s.head("https://127.0.0.1:8499/app.apk", ssl=False) as r:
+            async with s.head(f"https://127.0.0.1:{8499 + SHIFT}/app.apk", ssl=False) as r:
                 have = os.path.exists(os.path.join(REPO, "build", "android", "rc-car-camera.apk"))
                 assert r.status == (200 if have else 404), r.status
                 print("  ok    offered" if have else "  ok    not built here, not offered")
 
             print("leaving")
-            async with s.post("http://127.0.0.1:8498/api/app", json={"do": "quit"}, headers={"Origin": "http://evil.example"}) as r:
+            async with s.post(f"http://127.0.0.1:{8498 + SHIFT}/api/app", json={"do": "quit"}, headers={"Origin": "http://evil.example"}) as r:
                 assert r.status == 403; print("  ok    other websites can't control it")
-            async with s.get("https://127.0.0.1:8499/api/settings", ssl=False, headers={"Host": "192.168.2.146:8499"}) as r:
+            async with s.get(f"https://127.0.0.1:{8499 + SHIFT}/api/settings", ssl=False, headers={"Host": f"192.168.2.146:{8499 + SHIFT}"}) as r:
                 assert r.status == 403
             await ui.js("$('b_quit').click()")
             t = time.time()
             while app.poll() is None and time.time() - t < 8:
                 await asyncio.sleep(0.1)
             assert app.poll() == 0, "app didn't quit"
+            assert wheel.ranges()[-1] == 900, wheel.ranges()[-3:]
+            print("  ok    the wheel is back to normal for your games")
             print(f"  ok    Quit stops everything ({time.time() - t:.1f}s)")
             assert not ui.errors and not ph.errors, (ui.errors, ph.errors)
             print("  ok    no script errors\nALL GOOD")

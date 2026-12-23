@@ -16,9 +16,8 @@
 | Part | Notes |
 |---|---|
 | Laptop, Windows 11, Intel Wi-Fi 6 AX201 | Runs `launch.py`. Python 3.14. |
-| Fanatec ClubSport Wheel Base V2.5 + CSL Elite LC pedals, paddle shifters | Since December 2026. Pedals plugged into the base. Works without setup. |
+| Fanatec ClubSport Wheel Base V2.5, ClubSport Formula rim, CSL Elite LC pedals | Since December 2026. Pedals plugged into the base. Works without setup. |
 | Logitech G29 + H-shifter | The original wheel, still supported. |
-| ODDOR USB handbrake | Optional, picked up by itself. |
 
 ## Power (read this: the logs show a brownout)
 

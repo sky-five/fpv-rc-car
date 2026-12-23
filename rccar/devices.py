@@ -39,6 +39,7 @@ class PygameDevices:
         self.devs = {}          # key -> Dev
         self._js = {}           # key -> pygame Joystick
         self._first = {}        # (instance id, axis) -> first reported value
+        self.scale = {}         # key -> factor for its steering axis (see wheel_feel.py)
         self._rescan()
 
     def _rescan(self):
@@ -75,6 +76,8 @@ class PygameDevices:
                     d.axes[a] = j.get_axis(a)
                     if a not in d.first and (iid, a) in self._first:
                         d.first[a] = self._first[(iid, a)]
+                if key in self.scale and d.axes:
+                    d.axes[0] *= self.scale[key]
                 d.buttons = [bool(j.get_button(b)) for b in range(len(d.buttons))]
                 d.hats = [tuple(j.get_hat(h)) for h in range(len(d.hats))]
             except pg.error:

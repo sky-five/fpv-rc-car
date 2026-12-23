@@ -1,5 +1,5 @@
 """
-Wheel, pedals and handbrake  ->  car, over UDP at 50 Hz.
+Wheel and pedals  ->  car, over UDP at 50 Hz.
 
 Any wheel works: the mapping comes from the setup wizard (setup_wizard.py, controls.py).
 Also finds the car automatically (discovery.py), forwards the car's telemetry to the
@@ -20,7 +20,7 @@ import socket
 import sys
 import time
 
-from . import config, controls, protocol, settings
+from . import config, controls, protocol, settings, wheel_feel
 from .discovery import CarFinder
 from .lifecycle import StopSignal
 
@@ -47,11 +47,33 @@ GAS_HOLD_GAP_S = 1.5
 class Inputs:
     """What we're sending, for display ('is my input reaching the car?')."""
     def __init__(self, f=NEUTRAL_FIELDS):
-        self.steer, self.drive, self.brake, self.hb = (v / 1000 for v in f[:4])
+        self.steer, self.drive, self.brake = (v / 1000 for v in f[:3])
         self.gear = f[4]
 
 
-def input_worker(shared, stamp, events, commands):
+def _input_name(b):
+    """Short id of a button for the picture of the wheel: "b5", "left", ..."""
+    if "btn" in b:
+        return f"b{b['btn'] + 1}"
+    return {(-1, 0): "left", (1, 0): "right", (0, 1): "up", (0, -1): "down"}[tuple(b["dir"])] if "hat" in b else ""
+
+
+def _pressed(dev):
+    if dev is None:
+        return []
+    out = [f"b{i + 1}" for i, on in enumerate(dev.buttons) if on]
+    if dev.hats:
+        x, y = dev.hats[0]
+        out += [n for n, on in (("left", x < 0), ("right", x > 0), ("up", y > 0), ("down", y < 0)) if on]
+    return out
+
+
+def _is_formula(dev):
+    """A ClubSport base with its full set of buttons: draw the Formula rim."""
+    return dev is not None and controls.is_fanatec(dev) and len(dev.buttons) == 108
+
+
+def input_worker(shared, stamp, events, commands, feel=None):
     """Separate process: read the controllers as fast as possible, run the setup wizard.
 
     Runs apart from the network loop because pygame/SDL can block for many seconds while
@@ -61,9 +83,11 @@ def input_worker(shared, stamp, events, commands):
 
     shared: Array('i', 9) = packet fields, wheel_ok, raw steering, raw gas. stamp: time.monotonic() of the last
     reading. events: Queue of (kind, value) for the main process. commands: Queue of
-    setup-wizard commands (str) or new settings (dict) from the cockpit page.
+    setup-wizard commands (str), new settings (dict) or the quick menu opening (bool) from the
+    cockpit page. feel: shared with wheel_feel.py, to agree on the steering range.
     """
     import multiprocessing
+    from . import fanatec
     from .devices import open_devices
     from .setup_wizard import Wizard
 
@@ -76,11 +100,23 @@ def input_worker(shared, stamp, events, commands):
     profiles = controls.load_profiles()
     values = settings.load()
     wizard = Wizard()
-    mapper = None
-    last_status = last_notice = None
+    mapper, menu = None, False
+    last_status = last_notice = last_look = last_pressed = None
     last_cmd_t = last_loop = time.monotonic()
-    next_parent_check = next_setup_msg = 0.0
+    next_parent_check = next_setup_msg = next_look = 0.0
     changed = True
+
+    def wizard_done(was_active):
+        """After every command and every reading: save a finished setup and close its window."""
+        nonlocal profiles, changed, mapper
+        if wizard.result:
+            controls.save_profile(wizard.result)
+            profiles, wizard.result = controls.load_profiles(), None
+            events.put(("saved", profiles[0]["name"]))
+            changed = True
+        if was_active and not wizard.active:
+            events.put(("setup", wizard.state()))
+            changed, mapper = True, None
 
     while True:
         now = time.monotonic()
@@ -94,6 +130,9 @@ def input_worker(shared, stamp, events, commands):
                 cmd = commands.get_nowait()
             except queue.Empty:
                 break
+            if isinstance(cmd, bool):
+                menu = cmd
+                continue
             if isinstance(cmd, dict):
                 values = cmd
                 if mapper is not None:
@@ -102,18 +141,19 @@ def input_worker(shared, stamp, events, commands):
             last_cmd_t = now
             was = wizard.active
             wizard.command(cmd)
-            if wizard.result:
-                controls.save_profile(wizard.result)
-                profiles, wizard.result = controls.load_profiles(), None
-                events.put(("saved", profiles[0]["name"]))
-                changed = True
-            if was and not wizard.active:
-                events.put(("setup", wizard.state()))
-                changed, mapper = True, None
+            wizard_done(was)
         if wizard.active and now - last_cmd_t > 10:  # the page was closed mid-setup
             wizard.command("cancel")
-            changed, mapper = True, None
+            wizard_done(True)
 
+        if feel is not None:
+            # Tell the wheel where to stop, and turn its reading back into "of 900 degrees",
+            # which is what every saved setup is in.
+            driving = mapper is not None and not wizard.active
+            feel[wheel_feel.WANT] = (controls.lock_degrees(mapper.p, source.devs, values) if driving
+                                     else fanatec.NORMAL_RANGE)
+            source.scale = {k: feel[wheel_feel.HAVE] / fanatec.NORMAL_RANGE
+                            for k, d in source.devs.items() if len(d.axes) == 8 and controls.is_fanatec(d)}
         changed = source.poll() or changed
         if now - last_loop > 0.5:                    # we were frozen: never resume in gear
             mapper = None
@@ -132,6 +172,9 @@ def input_worker(shared, stamp, events, commands):
                       "name": profile["name"] if profile else "",
                       "bindings": {k: controls.describe(b, source.devs)
                                    for k, b in controls.bindings(profile).items()} if profile else {},
+                      "inputs": {k: _input_name(b) for k, b in controls.bindings(profile).items() if b}
+                      if profile else {},
+                      "formula": bool(profile) and _is_formula(source.devs.get(profile["steer"]["dev"])),
                       "shifter": profile["shift"]["mode"] if profile else "",
                       "devices": sorted({d.name for d in source.devs.values()})}
             if status != last_status:
@@ -141,15 +184,24 @@ def input_worker(shared, stamp, events, commands):
         fields, notice, raw = NEUTRAL_FIELDS, "", (0.0, 0.0)
         if wizard.active:
             wizard.feed(source.devs)
-            if now >= next_setup_msg:
+            wizard_done(True)
+            if wizard.active and now >= next_setup_msg:
                 next_setup_msg = now + 0.05
                 events.put(("setup", wizard.state()))
         elif mapper is not None:
             try:
+                mapper.menu = menu
                 fields = mapper.read(source.devs)
                 notice, raw = mapper.current_notice(), mapper.raw
                 for action in mapper.take_actions():
                     events.put(("action", action))
+                if mapper.look != last_look and now >= next_look:
+                    last_look, next_look = mapper.look, now + 0.03
+                    events.put(("look", last_look))
+                pressed = _pressed(source.devs.get(mapper.p["steer"]["dev"]))
+                if pressed != last_pressed:
+                    last_pressed = pressed
+                    events.put(("pressed", pressed))
             except (KeyError, IndexError):           # vanished between poll and read
                 mapper, changed = None, True
         if notice != last_notice:
@@ -187,7 +239,7 @@ def status_line(finder, inp, tele, fresh, wheel_ok, input_fresh, net_err):
     """One plain line for launch.py's shared console."""
     wheel = wheel_state(wheel_ok, input_fresh)
     ins = (f"IN str {inp.steer * 100:+4.0f}% drv {inp.drive * 100:+4.0f}% "
-           f"brk {inp.brake * 100:3.0f}% hb {inp.hb * 100:3.0f}% G{protocol.gear_name(inp.gear)}")
+           f"brk {inp.brake * 100:3.0f}% G{protocol.gear_name(inp.gear)}")
     if net_err:
         return f"{wheel}NETWORK: {net_err} — is the laptop on the car's WiFi? | {ins}"
     if not finder.locked:
@@ -228,13 +280,12 @@ def render(finder, inp, tele, fresh, wheel_ok, input_fresh, net_err):
         line(f"  CAR {finder.ip} via {finder.via}   GEAR {protocol.gear_name(t['gear'])}   "
              f"{t['pps']:>3} pps   LOST {t['lost']}   {t['rssi']} dBm   {link}")
         line(f"  drive state {protocol.DRV_NAMES.get(t['drv'], '?')}   trim {t['trim']:+d} us   "
-             f"heap {t['heap']} KB   last boot: {protocol.reset_name(t['reset'])}")
+             f"heap {t['heap']} KB   last boot: {protocol.reset_name(t['reset'])}{protocol.health_note(t)}")
         line()
         line("           sending                          car reports")
         line(f"  STR  {sbar(inp.steer)} {inp.steer * 100:+4.0f}%   {sbar(t['steer'] / 1000)} {t['steer'] / 10:+4.0f}%")
         line(f"  DRV  {sbar(inp.drive)} {inp.drive * 100:+4.0f}%   esc {sbar(t['escOff'] / 500)} {t['escOff'] / 5:+4.0f}%")
         line(f"  BRK  {ubar(inp.brake)} {inp.brake * 100:4.0f}%   {ubar(t['brake'] / 1000)} {t['brake'] / 10:4.0f}%")
-        line(f"  HB   {ubar(inp.hb)} {inp.hb * 100:4.0f}%   {ubar(t['handbrake'] / 1000)} {t['handbrake'] / 10:4.0f}%")
     out.append("\033[J")
     sys.stdout.write("\n".join(out))
     sys.stdout.flush()
@@ -311,14 +362,23 @@ def main():
     input_stamp = ctx.Value("d", 0.0)
     events = ctx.Queue()
     commands = ctx.Queue()
+    feel, feel_msgs = wheel_feel.make_shared(ctx), ctx.Queue()
+    values = settings.load()
+    feel[wheel_feel.FORCE] = values["wheel_force"]
 
     def start_worker():
-        p = ctx.Process(target=input_worker, args=(shared, input_stamp, events, commands),
+        p = ctx.Process(target=input_worker, args=(shared, input_stamp, events, commands, feel),
                         name="wheel-input", daemon=True)
         p.start()
         return p
 
-    worker = start_worker()
+    def start_feel():
+        # Not a daemon: it must live on for a moment after us to put the wheel back to normal.
+        p = ctx.Process(target=wheel_feel.run, args=(feel, feel_msgs), name="wheel-feel")
+        p.start()
+        return p
+
+    worker, feeler = start_worker(), start_feel()
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(("0.0.0.0", 0))
@@ -327,7 +387,7 @@ def main():
     fwd.bind(("127.0.0.1", 0))
     fwd.setblocking(False)
     finder = CarFinder(sock)
-    finder.set_override(settings.load()["car_ip"])
+    finder.set_override(values["car_ip"])
 
     print(f"Looking for the car ('{config.CAR_HOSTNAME}.local' / broadcast on UDP {config.CAR_UDP_PORT})"
           + (f", starting with {config.CAR_IP_OVERRIDE}" if config.CAR_IP_OVERRIDE else ""))
@@ -395,6 +455,12 @@ def main():
                         log("wheel_lost", note=text["problem"])
                 elif kind == "notice":
                     notice, next_status = text, 0.0
+                    if text.startswith("Lift"):
+                        feel_msgs.put(("buzz", 0.15))
+                elif kind == "look":
+                    forward({"type": "look", "x": text[0], "y": text[1]})
+                elif kind == "pressed":
+                    forward({"type": "pressed", "list": text})
                 elif kind == "setup":
                     forward(text)
                 elif kind == "action":
@@ -417,6 +483,11 @@ def main():
                 elif cmd.get("type") == "settings":
                     commands.put(cmd["values"])
                     finder.set_override(cmd["values"].get("car_ip"))
+                    feel[wheel_feel.FORCE] = cmd["values"]["wheel_force"]
+                elif cmd.get("type") == "menu":
+                    commands.put(bool(cmd.get("open")))
+                elif cmd.get("type") == "show":
+                    feel_msgs.put(("show", str(cmd.get("text"))[:3]))
                 elif cmd.get("type") == "live":
                     live_until = time.perf_counter() + 3
                 elif cmd.get("type") == "trim":
@@ -428,6 +499,9 @@ def main():
                 print(f"Wheel input process exited (code {worker.exitcode}); restarting it.", flush=True)
                 log("input_restart", note=f"exit {worker.exitcode}")
                 worker = start_worker()
+            if not feeler.is_alive():
+                log("feel_restart", note=f"exit {feeler.exitcode}")
+                feeler = start_feel()
 
             # Latest wheel reading — neutral if it's stale (worker stuck or starting).
             with shared.get_lock():
@@ -449,7 +523,7 @@ def main():
                 fields, raw = NEUTRAL_FIELDS, (0, 0)
             now = time.perf_counter()
             if gas_hold:
-                if input_fresh and wheel_ok and abs(fields[1]) < 50:
+                if input_fresh and wheel_ok and raw[1] < 80:
                     gas_hold = False
                     next_status = 0.0
                 fields = (fields[0], 0) + tuple(fields[2:])
@@ -467,7 +541,8 @@ def main():
                                 note=f"gap {interval * 1000:.0f}ms")
                     last_send_t = now
                     try:
-                        sock.sendto(protocol.pack_drive(seq, *fields),
+                        version = 2 if tele and tele["ver"] >= 5 else 1
+                        sock.sendto(protocol.pack_drive(seq, *fields, version=version),
                                     (finder.ip, config.CAR_UDP_PORT))
                         if net_err:
                             log("net_ok")
@@ -528,10 +603,10 @@ def main():
                                  reset=t["reset"], heap=t["heap"])
                     if prev_lost is not None and t["lost"] < prev_lost:
                         logger.write(t_ms, "car_reboot", rssi=t["rssi"], reset=t["reset"],
-                                     heap=t["heap"], note=f"reset_reason={t['reset']}")
+                                     heap=t["heap"], note=f"reset_reason={t['reset']}" + protocol.health_note(t))
                     if prev_reset is None or t["reset"] != prev_reset:
                         logger.write(t_ms, "boot_reason", reset=t["reset"], heap=t["heap"],
-                                     note=f"reset_reason={t['reset']}")
+                                     note=f"reset_reason={t['reset']}" + protocol.health_note(t))
                     if prev_link and not t["link"]:
                         logger.write(t_ms, "FAILSAFE_enter", rssi=t["rssi"], pps=t["pps"], lost=t["lost"])
                     elif prev_link is not None and not prev_link and t["link"]:
@@ -560,12 +635,17 @@ def main():
                 prev_lost = prev_link = prev_tele_t = None
 
             fresh = (now - last_tele_time) < 0.5
+            live = bool(fresh and tele and tele["link"])
+            if feel[wheel_feel.LIVE] and not live and last_tele_time:
+                feel_msgs.put(("buzz", 0.6))              # feel it, even while looking at the road
+            feel[wheel_feel.LIVE], feel[wheel_feel.GEAR] = live, inp.gear
+            feel[wheel_feel.POWER] = tele["escOff"] if live else 0
 
             if now >= next_status:            # tell the stream server what's going on
                 next_status = now + 1.0
                 status = {
                     "type": "car",
-                    "state": ("live" if fresh and tele and tele["link"] else
+                    "state": ("live" if live else
                               "failsafe" if fresh and tele else
                               "connecting" if finder.locked else "searching"),
                     "ip": finder.ip, "via": finder.via,
@@ -605,9 +685,11 @@ def main():
                 except OSError:
                     pass
                 seq += 1
+        feel[wheel_feel.STOP] = 1
         if worker.is_alive():
             worker.terminate()
             worker.join(1.0)
+        feeler.join(2.0)                 # the wheel is back to normal now
         finder.close()
         sock.close()
         fwd.close()

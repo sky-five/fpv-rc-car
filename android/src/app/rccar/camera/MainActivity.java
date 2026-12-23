@@ -4,7 +4,10 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
 import android.graphics.Color;
+import android.graphics.drawable.Icon;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.os.BatteryManager;
@@ -19,6 +22,7 @@ import android.net.http.SslError;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -55,6 +59,8 @@ public class MainActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private Laptop laptop;
+    private Saver saver;
+    private Network wifi;                              // the WiFi this process is tied to
     private FrameLayout root;
     private WebView web;
     private View panel;
@@ -68,6 +74,7 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         laptop = new Laptop(this);
+        saver = new Saver(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.rgb(7, 9, 10));
@@ -75,7 +82,11 @@ public class MainActivity extends Activity {
         root.addView(panel);
         setContentView(root);
         preferWifi();
+        offerIcon();
     }
+
+    @Override protected void onStart() { super.onStart(); saver.on(); }
+    @Override protected void onStop() { saver.off(); super.onStop(); }
 
     @Override protected void onResume() {
         super.onResume();
@@ -142,12 +153,13 @@ public class MainActivity extends Activity {
     private void watch() {
         ui.postDelayed(this::watch, CHECK_MS);
         if (web == null || host == null) return;
-        web.evaluateJavascript("(typeof ws!=='undefined'&&!!ws&&ws.readyState===1)", r -> {
-            if ("true".equals(r)) {
+        web.evaluateJavascript("typeof ws!=='undefined'&&!!ws&&ws.readyState===1?(videoStuck()?2:1):0", r -> {
+            if ("2".equals(r)) restart("video keeps failing");
+            else if ("1".equals(r)) {
                 lost = 0;
                 laptop.remember(host);
                 if (checks++ % 8 == 0) tellBattery();
-                if (android.os.SystemClock.uptimeMillis() - touchedAt > DIM_MS) brightness(0.01f);
+                if (android.os.SystemClock.uptimeMillis() - touchedAt > DIM_MS) dark(true);
             }
             else if (++lost >= LOST_CHECKS) { lost = 0; search(); }
         });
@@ -161,6 +173,10 @@ public class MainActivity extends Activity {
                 new ConnectivityManager.NetworkCallback() {
                     @Override public void onAvailable(Network n) {
                         cm.bindProcessToNetwork(n);
+                        // Chromium's video code keeps using the WiFi it started with. A new start is
+                        // the only cure, and it takes about two seconds.
+                        if (wifi != null && !wifi.equals(n)) { runOnUiThread(() -> restart("new WiFi")); return; }
+                        wifi = n;
                         WirelessDebugging.schedule(MainActivity.this);    // a WiFi drop switches it off
                     }
                     @Override public void onLost(Network n) {
@@ -169,18 +185,48 @@ public class MainActivity extends Activity {
                 });
     }
 
+    /** Start the whole app again, camera included. Nobody has to touch the phone. */
+    private void restart(String why) {
+        if (!visible || web == null) return;
+        long now = System.currentTimeMillis();
+        android.content.SharedPreferences p = getPreferences(MODE_PRIVATE);
+        if (now - p.getLong("restarted", 0) < 20000) return;        // never in a tight circle
+        p.edit().putLong("restarted", now).commit();
+        android.util.Log.i("RcCar", "starting again: " + why);
+        startActivity(Intent.makeRestartActivityTask(getComponentName()));
+        Runtime.getRuntime().exit(0);
+    }
+
+    /** Put the icon on the home screen (Android asks once). */
+    private void offerIcon() {
+        ShortcutManager sm = getSystemService(ShortcutManager.class);
+        android.content.SharedPreferences p = getPreferences(MODE_PRIVATE);
+        if (sm == null || !sm.isRequestPinShortcutSupported() || p.getBoolean("iconOffered", false)) return;
+        p.edit().putBoolean("iconOffered", true).apply();
+        sm.requestPinShortcut(new ShortcutInfo.Builder(this, "camera").setShortLabel("RC Car Camera")
+                .setIcon(Icon.createWithResource(this, R.mipmap.icon))
+                .setIntent(new Intent(Intent.ACTION_MAIN).setClass(this, MainActivity.class)).build(), null);
+    }
+
     // --- keeping cool: a bright screen heats the phone and drains it while nobody looks -----
+
+    /** Dark = lowest brightness and the page draws nothing. The camera carries on the same. */
+    private void dark(boolean on) {
+        brightness(on ? 0.01f : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE);
+        if (web != null) web.evaluateJavascript("typeof dim==='function'&&dark!==" + on + "&&dim(" + on + ")", null);
+    }
 
     private void brightness(float b) {
         WindowManager.LayoutParams p = getWindow().getAttributes();
         if (p.screenBrightness == b) return;
         p.screenBrightness = b;
+        p.preferredRefreshRate = 60;       // a 120 Hz screen costs power and shows nothing extra here
         getWindow().setAttributes(p);
     }
 
     private void wake() {
         touchedAt = android.os.SystemClock.uptimeMillis();
-        brightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE);
+        dark(false);
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
@@ -193,11 +239,25 @@ public class MainActivity extends Activity {
     private void tellBattery() {
         Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         if (b == null || web == null) return;
+        PowerManager heat = getSystemService(PowerManager.class);
         int level = b.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) * 100 / Math.max(1, b.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
         web.evaluateJavascript("typeof phoneInfo==='function'&&phoneInfo({battery:" + level
                 + ",charging:" + (b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0)
-                + ",temp:" + b.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0 + "})", null);
+                + ",temp:" + b.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0
+                + ",heat:" + (heat == null ? 0 : heat.getCurrentThermalStatus())
+                + ",hours:" + hoursLeft() + "})", null);
     }
+
+    /** How long the battery lasts at the average drain since the app opened; 0 = not known yet. */
+    private double hoursLeft() {
+        BatteryManager b = getSystemService(BatteryManager.class);
+        double now = Math.abs(b.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW));
+        double mA = now > 20000 ? now / 1000 : now;                  // some phones report uA, Samsung mA
+        if (mA > 20) drain = drain == 0 ? mA : drain * 0.9 + mA * 0.1;
+        double left = b.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER) / 1000.0;   // mAh
+        return drain == 0 || left <= 0 ? 0 : Math.round(left / drain * 10) / 10.0;
+    }
+    private double drain;
 
     /** "0:Normal,2:Wide": what each back camera is, from its real field of view. */
     private String lensNames() {

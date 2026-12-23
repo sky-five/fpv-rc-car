@@ -23,26 +23,22 @@ STEPS = {
     "center": ("Straighten the wheel and pull a paddle", ""),
     "gas": ("Press the GAS all the way down, then let go", ""),
     "brake": ("Press the BRAKE hard, then let go", "As hard as you'd brake while driving."),
-    "handbrake": ("Pull the HANDBRAKE all the way, then let go", "No handbrake? Pull a paddle to skip."),
     "trim_left": ("Press a button for TRIM LEFT",
                   "Trim fixes a car that drifts to one side. The D-pad works well. Pull a paddle to skip."),
     "trim_right": ("Press a button for TRIM RIGHT", "Pull a paddle to skip."),
     "trim_reset": ("Press a button for TRIM RESET", "Pull a paddle to skip."),
-    "neutral": ("Press a button for NEUTRAL", "Jumps straight to neutral from any gear."),
-    "look_back": ("Press a button for LOOK BACK", "Hold it to see behind the car."),
-    "headlights": ("Press a button for HEADLIGHTS", "Turns the phone's flash on and off."),
-    "hud": ("Press a button for HIDE DASHBOARD", ""),
+    **{a: (f"Press a button for: {name}", "") for a, name in controls.ACTIONS.items()},
     "test": ("Try it out", "Press the gas and the brake once each, then save. "
                            "The car won't move during setup."),
 }
-FULL = ["up", "down", "left", "right", "center", "gas", "brake", "handbrake",
+FULL = ["up", "down", "left", "right", "center", "gas", "brake",
         "trim_left", "trim_right", "trim_reset", "test"]
-OPTIONAL = {"handbrake", "trim_left", "trim_right", "trim_reset"}
+OPTIONAL = {"trim_left", "trim_right", "trim_reset"}
 BUTTONS = {"up", "down", "trim_left", "trim_right", "trim_reset", *controls.ACTIONS}
 STEERING = {"left", "right", "center"}
 
 MIN_STEER_TURN = 0.04      # of the axis range -1..1, each way
-MIN_PEDAL_TRAVEL = {"gas": 0.3, "brake": 0.15, "handbrake": 0.3}
+MIN_PEDAL_TRAVEL = {"gas": 0.3, "brake": 0.15}
 SETTLED_S = 0.4
 
 
@@ -90,7 +86,8 @@ class Wizard:
             if what in OPTIONAL or what in controls.ACTIONS:
                 b = controls.bindings(self.current)
                 b[what] = None
-                self.result = controls.from_bindings(b, self.current["name"], self.current["shift"])
+                self.result = controls.from_bindings(b, self.current["name"], self.current["shift"],
+                                                     self.current.get("look"))
         elif not self.active:
             return
         elif verb == "cancel":
@@ -276,7 +273,7 @@ class Wizard:
         return {"dev": key[0], "axis": key[1], "rest": rest, "full": rest + (far - rest) * reach}
 
     def _do_gas(self, pressed, paddle, now):
-        others = () if self.plan is FULL else ("brake", "handbrake")
+        others = () if self.plan is FULL else ("brake",)
         hit = self._pedal("gas", self._taken("steer", *others), now)
         if hit:
             key, t, moving = hit
@@ -291,8 +288,7 @@ class Wizard:
         gas_key = (self.bound["gas"]["dev"], self.bound["gas"]["axis"])
         shared = {k for k, t in self.track.items() if k in self.gas_candidates
                   and t["max"] - t["min"] >= MIN_PEDAL_TRAVEL["brake"]}
-        hit = self._pedal("brake", self._taken("steer", "gas") | set(self.gas_candidates)
-                          | (set() if self.plan is FULL else self._taken("handbrake")), now)
+        hit = self._pedal("brake", self._taken("steer", "gas") | set(self.gas_candidates), now)
         if hit:
             if gas_key in shared:
                 other = [b for k, b in self.gas_candidates.items() if k not in shared]
@@ -308,16 +304,6 @@ class Wizard:
             self.error = ("Only saw a pedal axis shared with the gas. If you pressed the gas, "
                           "press the BRAKE instead.")
 
-    def _do_handbrake(self, pressed, paddle, now):
-        if paddle and self.plan is FULL:
-            self._skip()
-            return
-        hit = self._pedal("handbrake", self._taken("steer", "gas", "brake")
-                          | set(self.gas_candidates), now)
-        if hit:
-            self.bound["handbrake"] = self._binding(hit[0], hit[1], 0.98)
-            self._next()
-
     def _do_test(self, pressed, paddle, now):
         _, _, brake, _, _, _ = self.fields = self.mapper.read(self.devs)
         gas = controls.read_pedal(self.bound["gas"], self.devs)
@@ -331,8 +317,14 @@ class Wizard:
 
     def profile(self):
         wheel = self.devs.get(self.bound["steer"]["dev"])
-        return controls.from_bindings(self.bound, wheel.name if wheel else "wheel",
-                                      self.current["shift"] if self.current else None)
+        base, bound = self.current or {}, dict(self.bound)
+        if self.plan is FULL:                  # keep the wheel's usual buttons that are still free
+            base = controls.builtin_profile(self.devs) or {}
+            for a, b in (base.get("buttons") or {}).items():
+                if b not in bound.values():
+                    bound.setdefault(a, b)
+        shift = self.current["shift"] if self.current else None
+        return controls.from_bindings(bound, wheel.name if wheel else "wheel", shift, base.get("look"))
 
     def state(self):
         """What the setup page shows."""
@@ -350,11 +342,10 @@ class Wizard:
                      default=0.0)
         out["movement"] = round(min(1.0, travel / 2.0), 3)
         if self.plan is not FULL:
-            out["hint"] = hint.replace(" Pull a paddle to skip.", "").replace("Pull a paddle to skip.", "") \
-                .replace("No handbrake? ", "")
+            out["hint"] = hint.replace(" Pull a paddle to skip.", "").replace("Pull a paddle to skip.", "")
         if sid == "test":
-            st, _, br, hb, gear, flags = self.fields
-            out["live"] = {"steer": st / 1000, "brake": br / 1000, "handbrake": hb / 1000,
+            st, _, br, _, gear, flags = self.fields
+            out["live"] = {"steer": st / 1000, "brake": br / 1000,
                            "gas": controls.read_pedal(self.bound["gas"], self.devs),
                            "gear": gear, "trim": flags, "gasOk": self.seen["gas"],
                            "brakeOk": self.seen["brake"], "notice": self.mapper.current_notice()}

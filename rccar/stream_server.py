@@ -20,6 +20,7 @@ import asyncio
 import io
 import json
 import os
+import re
 import ssl
 import subprocess
 import sys
@@ -42,6 +43,14 @@ APP_MODE = os.environ.get("RC_APP") == "1"
 WINDOW_GONE_S = 2.5           # app mode: stop this long after the cockpit window closes
 
 
+# Wheel buttons that change a setting. action -> (setting, step, name, unit)
+STEPS = {"limit_up": ("top_speed", 5, "Speed limit", "%"), "limit_down": ("top_speed", -5, "Speed limit", "%"),
+         "zoom_in": ("zoom", 0.1, "Zoom", "x"), "zoom_out": ("zoom", -0.1, "Zoom", "x")}
+SWITCHES = {"headlights": "headlights", "hud": "hud", "guides": "guides", "slow": "slow_mode"}
+SWITCH_NAMES = {"headlights": "Headlights", "hud": "Dashboard", "guides": "Guide lines", "slow": "Slow mode"}
+MEDIA_DIR = os.environ.get("RC_MEDIA_DIR") or os.path.join(os.path.expanduser("~"), "Videos", "RC Car")
+
+
 class Hub:
     """Shared state: who's connected, what the car is doing."""
 
@@ -58,6 +67,13 @@ class Hub:
         self.hotspot = ""              # why the laptop hotspot isn't on, if it should be
         self.exit_code = None
         self.stop = asyncio.Event()
+        self.camcaps = {}                  # the phone's lenses and which one is in use
+        self.gear = 0
+        self.repeat = {}                   # wheel button held down -> its repeating task
+
+    def open_menu(self, is_open):
+        """The quick menu borrows the wheel's D-pad while it's open."""
+        self.to_reader({"type": "menu", "open": is_open})
 
     def finish(self, code):
         if self.exit_code is None:
@@ -78,10 +94,61 @@ class Hub:
 
     async def on_action(self, action, down):
         """A wheel button that isn't about driving."""
+        old = self.repeat.pop(action, None)
+        if old:
+            old.cancel()
         if action == "look_back":
             await self.send_to("phone", {"type": "lookback", "down": down})
-        elif down and action in ("headlights", "hud"):
-            await self.change_settings({action: not self.values[action]})
+        elif action == "horn":
+            await self.send_to("phone", {"type": "horn", "down": down})
+        elif action in STEPS:
+            if down:
+                self.repeat[action] = asyncio.create_task(self.keep_stepping(action))
+        elif down and action in SWITCHES:
+            on = not self.values[SWITCHES[action]]
+            await self.change_settings({SWITCHES[action]: on})
+            await self.say(f"{SWITCH_NAMES[action]} {'on' if on else 'off'}")
+        elif down and action == "lens":
+            await self.next_lens()
+        else:                                     # menu, photo, record...: the cockpit page does it
+            await self.send_to("viewer", {"type": "wheelbutton", "action": action, "down": down})
+
+    async def keep_stepping(self, action):
+        """One step per press; holding the button keeps going."""
+        key, step, name, unit = STEPS[action]
+        wait = 0.4
+        while True:
+            value = settings.clean(key, round(self.values[key] + step, 2))
+            await self.change_settings({key: value})
+            await self.say(f"{name} {value:g}{unit}")
+            if key == "top_speed":
+                self.to_reader({"type": "show", "text": f"{value:g}"})
+            await asyncio.sleep(wait)
+            wait = 0.12
+
+    async def next_lens(self):
+        lenses = self.camcaps.get("lenses") or []
+        if len(lenses) > 1:
+            ids = [x["id"] for x in lenses]
+            now = self.camcaps.get("lens")
+            new = lenses[(ids.index(now) + 1) % len(ids) if now in ids else 0]
+            await self.send_to("phone", {"type": "cam", "lens": new["id"]})
+            await self.say(f"Lens: {new.get('name') or 'next'}")
+
+    async def on_telemetry(self, t):
+        """To the screens. The phone only needs to know the gear: every message costs battery."""
+        phone = self.roles["phone"]
+        for ws in [w for w in self.clients if w is not phone]:
+            await self.send(ws, t)
+        if t["gear"] != self.gear:
+            self.gear = t["gear"]
+            await self.tell_gear()
+
+    async def tell_gear(self):
+        await self.send_to("phone", {"type": "gear", "gear": self.gear, "name": protocol.gear_name(self.gear)})
+
+    async def say(self, text):
+        await self.send_to("viewer", {"type": "said", "text": text})
 
     # --- sending -----------------------------------------------------------------
     async def send(self, ws, obj):
@@ -235,12 +302,25 @@ async def api_app(request):
     if what in ("quit", "restart"):
         await hub.broadcast_local({"type": "bye", "restart": what == "restart"})
         hub.finish(EXIT_QUIT if what == "quit" else EXIT_RESTART)
-    elif what == "logs" and sys.platform == "win32":
-        os.makedirs(config.LOG_DIR, exist_ok=True)
-        os.startfile(config.LOG_DIR)
+    elif what in ("logs", "media") and sys.platform == "win32":
+        folder = config.LOG_DIR if what == "logs" else MEDIA_DIR
+        os.makedirs(folder, exist_ok=True)
+        os.startfile(folder)
     else:
         raise web.HTTPBadRequest()
     return web.json_response({"ok": True})
+
+
+@local_only
+async def api_save(request):
+    """A photo, or the next piece of a recording, from the cockpit page."""
+    name = request.query.get("name", "")
+    if not re.fullmatch(r"RC Car [\d-]{10} [\d.]{8}\.(jpg|webm|mp4)", name):
+        raise web.HTTPBadRequest()
+    os.makedirs(MEDIA_DIR, exist_ok=True)
+    with open(os.path.join(MEDIA_DIR, name), "ab") as f:
+        f.write(await request.read())
+    return web.json_response({"folder": MEDIA_DIR})
 
 
 async def ca_cert(request):
@@ -302,6 +382,8 @@ async def ws_handler(request):
                           + (" (replaced an older one)" if replaced else ""), flush=True)
                 if role == "viewer":
                     hub.refresh_phone_urls()
+                elif role == "phone":
+                    await hub.tell_gear()
                 await hub.send(ws, {"type": "settings", "values": hub.values})
                 if hub.roles["phone"] and hub.roles["viewer"]:
                     print("[video] phone + cockpit both here -> starting WebRTC", flush=True)
@@ -313,7 +395,11 @@ async def ws_handler(request):
                     ok = hub.roles.get(target) is not None
                     print(f"[video] {role} -> {target}: {t}" + ("" if ok else " (nobody there!)"),
                           flush=True)
+                if t == "camcaps" and role == "phone":
+                    hub.camcaps = data
                 await hub.send_to(target, data)
+            elif t == "menu" and local:
+                hub.open_menu(bool(data.get("open")))
             elif t in ("setup", "trim", "live") and local:
                 hub.to_reader(data)
             elif t == "restart" and hub.roles.get("viewer") is ws:
@@ -328,6 +414,8 @@ async def ws_handler(request):
         hub.addrs.pop(ws, None)
         if role and hub.roles.get(role) is ws:
             hub.roles[role] = None
+            if role == "viewer":
+                hub.open_menu(False)
             print(f"[{role}] disconnected", flush=True)
             await hub.push_status()
     return ws
@@ -343,7 +431,7 @@ class ReaderProtocol(asyncio.DatagramProtocol):
         t = protocol.parse_telemetry(data)
         if t is not None:
             t["type"] = "telemetry"
-            asyncio.create_task(hub.broadcast(t))
+            asyncio.create_task(hub.on_telemetry(t))
             return
         try:
             msg = json.loads(data)
@@ -357,7 +445,7 @@ class ReaderProtocol(asyncio.DatagramProtocol):
             if moved:
                 hub.refresh_phone_urls()
             asyncio.create_task(hub.push_status())
-        elif kind in ("setup", "live"):
+        elif kind in ("setup", "live", "pressed", "look"):
             asyncio.create_task(hub.broadcast_local(msg))
         elif kind == "action":
             asyncio.create_task(hub.on_action(msg.get("action"), bool(msg.get("down"))))
@@ -445,7 +533,7 @@ async def main():
     if reissued:
         print("Issued a new HTTPS certificate (local CA in .rccar/certs).", flush=True)
 
-    app = web.Application()
+    app = web.Application(client_max_size=64 * 2 ** 20)          # pieces of a recording
     app.router.add_get("/", _page("viewer.html"))
     app.router.add_get("/phone", _page("phone.html"))
     app.router.add_get("/vr", _page("vr.html"))
@@ -453,6 +541,7 @@ async def main():
     app.router.add_route("*", "/api/settings", api_settings)
     app.router.add_post("/api/doctor", api_doctor)
     app.router.add_post("/api/app", api_app)
+    app.router.add_post("/api/save", api_save)
     app.router.add_get("/ws", ws_handler)
     app.router.add_get("/ca.crt", ca_cert)
     app.router.add_get("/app.apk", phone_app)

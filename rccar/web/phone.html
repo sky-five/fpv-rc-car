@@ -11,16 +11,15 @@
   html,body { margin:0; height:100%; background:var(--ink); color:#eaf2f6;
     font-family:system-ui,Roboto,sans-serif; overflow:hidden; }
   #preview { position:fixed; inset:0; width:100%; height:100%; object-fit:cover; background:#000; }
-  #scrim { position:fixed; inset:0; pointer-events:none;
-    background:radial-gradient(120% 80% at 50% 0%, transparent 40%, rgba(0,0,0,.55) 100%); }
-  .bar { position:fixed; left:0; right:0; padding:14px 16px; display:flex; align-items:center; gap:12px;
-    backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
-  #top { top:0; background:linear-gradient(180deg,var(--panel),transparent); }
-  #bottom { bottom:0; background:linear-gradient(0deg,var(--panel),transparent); justify-content:space-between; flex-wrap:wrap; }
+  /* This page runs for hours on a hot phone: no blur, shadows or animations. */
+  body.dark > * { display:none !important; }
+  .bar { position:fixed; left:0; right:0; padding:14px 16px; display:flex; align-items:center; gap:12px; background:var(--panel); }
+  #top { top:0; }
+  #bottom { bottom:0; justify-content:space-between; flex-wrap:wrap; }
   .tag { font-size:15px; font-weight:600; color:#eaf2f6; }
-  .dot { width:9px; height:9px; border-radius:50%; background:#555; box-shadow:0 0 8px #555; }
-  .dot.live { background:var(--cyan); box-shadow:0 0 10px var(--cyan); }
-  .dot.warn { background:var(--danger); box-shadow:0 0 10px var(--danger); }
+  .dot { width:9px; height:9px; border-radius:50%; background:#555; }
+  .dot.live { background:var(--cyan); }
+  .dot.warn { background:var(--danger); }
   #cam { font-weight:600; font-size:14px; padding:4px 10px;
     border:1px solid var(--cyan); border-radius:999px; color:var(--cyan); }
   #cam.front { color:var(--danger); border-color:var(--danger); }
@@ -33,17 +32,15 @@
   #gate p { margin:0; max-width:32ch; color:#9fb2bd; font-size:14px; line-height:1.5; }
   #gate a { color:var(--cyan); }
   #go { border:none; border-radius:14px; padding:18px 34px; background:var(--amber); color:#1a1500;
-    font:700 18px/1 system-ui,sans-serif; cursor:pointer; box-shadow:0 10px 30px rgba(242,204,12,.25); }
+    font:700 18px/1 system-ui,sans-serif; cursor:pointer; }
   #go:active { transform:translateY(1px); }
   .hidden { display:none !important; }
   #revflash { position:fixed; top:64px; left:50%; transform:translateX(-50%); color:var(--danger);
-    font-weight:700; font-size:18px; text-shadow:0 0 14px rgba(255,59,48,.6); animation:pulse 1s infinite; }
-  @keyframes pulse { 50% { opacity:.35; } }
+    font-weight:700; font-size:18px; }
 </style>
 </head>
 <body>
   <video id="preview" autoplay playsinline muted></video>
-  <div id="scrim"></div>
   <div id="revflash" class="hidden">Reversing</div>
 
   <div id="top" class="bar">
@@ -87,6 +84,7 @@ const camEl = document.getElementById("cam");
 const resEl = document.getElementById("res");
 const lensSel = document.getElementById("lens");
 const revFlash = document.getElementById("revflash");
+const $g = document.getElementById("g");
 
 let ws, pc, videoSender, localStream;
 let curFacing = "environment";   // rear camera = forward driving view
@@ -102,10 +100,24 @@ let desiredZoom = 1, desiredTorch = false, desiredFps = 30, reverseCam = true;
 let gear = 0, lookingBack = false;
 
 // Camera follows the gear, but only once the wanted camera has been stable for
-// GEAR_SETTLE_MS (the H-shifter passes through neutral), and never faster than
-// SWITCH_BACKOFF_MS after a failed switch (the old code retried at 10 Hz).
+// GEAR_SETTLE_MS (gears passing through neutral), and never faster than
+// SWITCH_BACKOFF_MS after a failed switch.
 const GEAR_SETTLE_MS = 250, SWITCH_BACKOFF_MS = 2000;
-let wantFacing = "environment", wantSince = 0, backoffUntil = 0;
+let wantFacing = "environment", switchTimer = null, backoffUntil = 0;
+
+// Video that keeps failing after a WiFi change only comes back with a fresh start of the app
+// (Chromium holds on to the old network). The app looks at this and restarts itself.
+let videoFails = 0, videoTimer = null;
+const videoStuck = () => videoFails >= 2;
+
+// The app calls this when nobody has touched the phone for a while: draw nothing at all.
+// The camera and the video to the laptop carry on exactly the same.
+let dark = false;
+function dim(on) {
+  dark = on;
+  document.body.classList.toggle("dark", on);
+  preview.srcObject = on ? null : localStream || null;
+}
 
 function diag(msg) { send({ type:"diag", msg }); }
 
@@ -253,7 +265,7 @@ async function start() {
     if (IN_APP) setTimeout(start, 3000);      // nobody can tap a phone that's strapped inside a car
     return;
   }
-  preview.srcObject = localStream;
+  dim(dark);
   watchTrack();
   await refreshCamIds();         // labels are available now that permission is granted
   const now = localStream.getVideoTracks()[0].getSettings().deviceId;
@@ -281,7 +293,8 @@ function connect() {
     } else if (d.type === "ice") {
       if (pc && pc.remoteDescription) { try { await pc.addIceCandidate(d.candidate); } catch (e) {} }
       else pendingIce.push(d.candidate);
-    } else if (d.type === "telemetry") onTelemetry(d);
+    } else if (d.type === "gear") { gear = d.gear; $g.textContent = "Gear " + d.name; updateWant(); }
+    else if (d.type === "horn") horn(d.down);
     else if (d.type === "settings") applySettings(d.values);
     else if (d.type === "lookback") { lookingBack = d.down; updateWant(); }
     else if (d.type === "cam" && d.lens) { lensSel.value = d.lens; lensSel.onchange(); }
@@ -312,12 +325,14 @@ async function negotiate() {
   setState("Starting video…", null);
   pc = new RTCPeerConnection({ iceServers: [] });
   const thisPc = pc;
+  clearTimeout(videoTimer);
+  videoTimer = setTimeout(() => { if (pc === thisPc && pc.connectionState !== "connected") videoFails++; }, 9000);
   pc.onicecandidate = (e) => { if (e.candidate) send({ type:"ice", candidate:e.candidate }); };
   pc.onconnectionstatechange = () => {
     if (pc !== thisPc) return;
     const s = pc.connectionState;
     diag("video connection: " + s);
-    if (s === "connected") setState("Sending video", "live");
+    if (s === "connected") { videoFails = 0; setState("Sending video", "live"); }
     else if (s === "failed" || s === "disconnected") setState("Video interrupted. Reconnecting…", "warn");
   };
   const track = localStream.getVideoTracks()[0];
@@ -345,7 +360,7 @@ async function useStream(newStream) {
   if (localStream && localStream !== newStream) localStream.getTracks().forEach((t) => t.stop());
   localStream = newStream;
   watchTrack();
-  preview.srcObject = localStream;
+  dim(dark);
   await applyBitrate();
   await applyCam();
   reportCaps();
@@ -393,23 +408,28 @@ function watchLater() { setState("Camera busy. Trying again…", "warn");
   setTimeout(() => restream().then(() => setState("Sending video", "live")).catch(watchLater), 3000); }
 
 function updateWant() {
-  // Gears 6 (R) and 7 (r2) are reverse -> front camera (faces rearward on the car).
-  const want = lookingBack || (reverseCam && (gear === 6 || gear === 7)) ? "user" : "environment";
-  if (want !== wantFacing) { wantFacing = want; wantSince = lookingBack ? 0 : performance.now(); }
+  // Gears 6-8 are reverse -> front camera (faces rearward on the car).
+  wantFacing = lookingBack || (reverseCam && gear >= 6) ? "user" : "environment";
+  clearTimeout(switchTimer);
+  if (wantFacing !== curFacing) switchTimer = setTimeout(trySwitch, lookingBack ? 0 : GEAR_SETTLE_MS);
 }
 
-function onTelemetry(d) {
-  document.getElementById("g").textContent = "Gear " +
-    (d.gear === 0 ? "N" : d.gear === 6 ? "R" : d.gear === 7 ? "R2" : d.gear);
-  gear = d.gear;
-  updateWant();
+async function trySwitch() {
+  const wait = switching || !localStream ? 200 : backoffUntil - performance.now();
+  if (wait > 0) { switchTimer = setTimeout(trySwitch, wait); return; }
+  if (wantFacing !== curFacing) await switchCamera(wantFacing);
+  if (wantFacing !== curFacing) switchTimer = setTimeout(trySwitch, 100);     // changed again meanwhile
 }
 
-setInterval(() => {
-  if (!localStream || switching || wantFacing === curFacing) return;
-  const now = performance.now();
-  if (now - wantSince >= GEAR_SETTLE_MS && now >= backoffUntil) switchCamera(wantFacing);
-}, 50);
+// The horn sounds from the phone, so from the car.
+let ac = null, hornOn = null;
+function horn(down) {
+  if (hornOn) { hornOn.gain.setTargetAtTime(0, ac.currentTime, .02); const h = hornOn; hornOn = null; setTimeout(() => { h.disconnect(); if (!hornOn) ac.suspend(); }, 200); }
+  if (!down) return;
+  ac = ac || new AudioContext(); ac.resume();
+  const g = hornOn = ac.createGain(); g.gain.value = .5; g.connect(ac.destination);
+  for (const hz of [420, 530]) { const o = ac.createOscillator(); o.type = "square"; o.frequency.value = hz; o.connect(g); o.start(); o.stop(ac.currentTime + 3); }
+}
 
 async function restream() {
   try { localStream.getVideoTracks().forEach((t) => t.stop()); } catch (e) {}

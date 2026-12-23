@@ -21,6 +21,7 @@ def set_axis(dev, axis, value):
 class FileDevices:
     def __init__(self, path):
         self.path, self.devs, self._mtime = path, {}, None
+        self.scale = {}              # ignored: the file always speaks in 900 degrees
 
     def poll(self):
         try:

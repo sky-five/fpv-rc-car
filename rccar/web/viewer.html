@@ -11,11 +11,16 @@
 <body>
   <video id="v" autoplay playsinline muted></video>
 
+  <svg id="lines" class="hidden" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+    <defs><linearGradient id="lg" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#ff5147"/><stop offset=".4" stop-color="#f5c518"/><stop offset="1" stop-color="#4ade80"/></linearGradient></defs>
+    <path id="ln_l"/><path id="ln_r"/></svg>
+
   <div id="hud" class="hidden">
     <div class="panel" id="p_gear"><div id="gear">N</div><div id="gearsub">neutral</div></div>
     <div class="panel" id="p_signal">
       <div class="sig"><span class="wifi" id="wifibars"><i></i><i></i><i></i><i></i></span><span id="linktxt">car</span></div>
       <div class="sig small" id="vstat">no video</div>
+      <div class="sig small hidden" id="pstat"></div>
     </div>
     <div class="panel" id="p_bars">
       <div class="g"><span>Steer</span><div class="track mid"><div class="fill" id="f_steer"></div></div></div>
@@ -24,6 +29,8 @@
     </div>
   </div>
 
+  <div id="rec" class="hidden"><i></i><span id="rec_t">0:00</span></div>
+  <div id="said" class="hidden" role="status"></div>
   <div id="toast" class="hidden" role="status"></div>
   <div id="banner" class="hidden" role="alert"></div>
 
@@ -56,10 +63,20 @@
 
   <nav id="dock">
     <button id="b_set">Settings</button>
+    <button id="b_guide">Wheel buttons</button>
     <button id="b_phone">Connections</button>
     <button id="b_full">Fullscreen</button>
     <button id="b_quit">Quit</button>
   </nav>
+
+  <!-- What each wheel button does; lights up when pressed -->
+  <section id="legend" class="hidden" aria-label="Wheel buttons"><div class="lcard"><h2>Your wheel</h2><div id="legend_pic"></div>
+    <p class="dim">Press any button: it lights up here. Change them in Settings, Controls.</p></div></section>
+
+  <!-- Quick menu, driven from the wheel -->
+  <section id="menu" class="hidden" aria-label="Quick menu"><h2>Quick menu</h2><ul id="menu_list"></ul>
+    <p class="dim small">Right thumb stick: up and down to choose, left and right to change, press to close.</p>
+    <button id="b_menu_close" class="quiet">Close</button></section>
 
   <!-- Settings -->
   <section id="settings" class="hidden" role="dialog" aria-label="Settings">
@@ -100,5 +117,6 @@
 
 <script src="/static/cockpit.js"></script>
 <script src="/static/settings.js"></script>
+<script src="/static/wheel.js"></script>
 </body>
 </html>

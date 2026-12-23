@@ -13,7 +13,18 @@ Select reverse and the view flips to the phone's rear-facing camera.
 3. Open **RC Car Camera** on the phone in the car. It finds the laptop and starts by itself.
    (No app on that phone? Scan the code on the laptop's screen.)
 
-Right paddle = gear up, left paddle = gear down, both = neutral. Close the window to stop.
+Right paddle = gear up, left paddle = gear down, both = neutral. There are five forward gears and
+three slow reverse gears. Close the window to stop.
+
+![What each wheel button does](docs/wheel.png)
+
+The top right button on the wheel (or `B` on the keyboard) shows this picture while you drive, and
+every button lights up on it when pressed. Pressing the right thumb stick opens the quick menu.
+Photos and recordings land in *Videos > RC Car*.
+
+**Your games are not affected.** While RC Car runs, a Fanatec wheel stops where the car's steering
+stops, pulls back to straight, and shows the gear and the motor power. It uses no Fanatec profile and
+saves nothing in the wheel: closing RC Car (even a crash) puts it back to 900 degrees without forces.
 
 The start screen shows what's connected and what to do about anything that isn't, with live bars
 to try the wheel and pedals.
@@ -22,8 +33,11 @@ to try the wheel and pedals.
 
 **RC Car Camera** (Android 10+) shows the laptop's camera page without certificate warnings,
 camera questions or codes. It finds the laptop on the WiFi, reconnects by itself (also when the
-address changes), picks the widest lens, and dims its screen after 30 s to stay cool. Touch it to
-wake it. The laptop shows the phone's battery and warns when it's low or hot.
+address changes), and picks the widest lens. The laptop shows the phone's battery and warns when it's low or hot.
+
+**To save battery** it goes black after 30 s and draws nothing, runs the screen at 60 Hz, stops
+other apps' background work, and switches off background WiFi and Bluetooth searching and
+animations until you leave it. Picture quality is not reduced. Touch the screen to wake it.
 
 - **Install it again, or on another phone:** scan the code on the laptop, tap *Install the RC Car
   Camera app*, and allow installing from that browser. Open it and allow the camera.
@@ -41,8 +55,9 @@ Click **Settings** (or press Esc). Everything applies immediately and is remembe
 
 | Tab | What's there |
 |---|---|
-| Driving | Beginner / Normal / Sport, top speed, reverse speed, pedal feel, steering sensitivity, brakes, gearbox |
+| Driving | Beginner / Normal / Sport, top speed, reverse speed, slow mode, pedal feel, steering, wheel force, brakes, gearbox |
 | Controls | Live view of your wheel, change any button or pedal, straight-line trim, guided setup for a new wheel |
+| Car | The car's own page: steering travel, motor power, its WiFi networks, what went wrong when, updates |
 | Video | Quality, frame rate, lens, zoom, headlights (phone flash), rotate, mirror, brightness |
 | Display and sound | Dashboard size and colour, engine sound, connection alarm, start in fullscreen |
 | Connection | What's connected, **Find the problem**, start the laptop's hotspot automatically, restart, drive logs |
@@ -50,7 +65,7 @@ Click **Settings** (or press Esc). Everything applies immediately and is remembe
 **A different wheel?** A Fanatec ClubSport V2.5 and a Logitech G29 (with shifter) work as they
 are. Anything else starts the guided setup by itself: "pull the right paddle", "press the gas".
 
-Keys: `Esc` settings, `F` fullscreen, `H` dashboard, `R` rotate, `M` mirror.
+Keys: `Esc` settings, `Q` quick menu, `B` wheel buttons, `P` photo, `F` fullscreen, `H` dashboard, `R` rotate, `M` mirror.
 
 ## When something doesn't work
 
@@ -100,15 +115,16 @@ rccar/
   setup_wizard.py        guided setup and re-learning single controls
   devices.py             reads the controllers
   wheel_reader.py        wheel -> car at 50 Hz, telemetry, drive logs
+  wheel_feel.py fanatec.py    force, steering stop, display and lights of a Fanatec wheel
   stream_server.py       pages, video signaling, settings, status
   hotspot.py             starts the Windows hotspot
   discovery.py mdns.py netinfo.py    finding the car, picking the right network
   certs.py protocol.py lifecycle.py config.py
-  web/                   viewer.html + cockpit.js + settings.js (laptop), phone.html, vr.html
+  web/                   viewer.html + cockpit.js + settings.js + wheel.js (laptop), phone.html, vr.html
 android/                 the phone app (tools/build_android.py builds it)
 firmware/car_link_rx/    ESP32 sketch (see firmware/README.md)
 tools/                   doctor, find_car, flash, analyze_log, sim_car (a pretend car)
-tests/                   python -m unittest tests.test_controls ; python tests/e2e.py
+tests/                   python -m unittest tests.test_controls tests.test_firmware ; python tests/e2e.py
 docs/                    hardware, protocol, troubleshooting, history
 .rccar/                  your settings, controls, certificates (never uploaded)
 ```

@@ -29,7 +29,7 @@ import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
-from rccar import config, discovery, mdns, protocol  # noqa: E402
+from rccar import config, discovery, mdns, netinfo, protocol  # noqa: E402
 
 SKETCH = os.path.join(REPO, "firmware", "car_link_rx")
 BUILD = os.path.join(REPO, "build", "firmware")
@@ -142,7 +142,8 @@ def main():
         if not ip:
             sys.exit("Car not found. Is it powered on, and is this laptop on the same WiFi?\n"
                      "Run `python launch.py --doctor` for a network check.")
-    before = car_fw_version()
+    before = (tele or {}).get("fw") if not args.ip else None
+    before = before or car_fw_version()
     print(f"Car: {ip} (found via {via}); running firmware {before or '1.x (no version advertised)'}")
     print(f"About to flash firmware {firmware_version()} over WiFi.")
     print("The car's wheels must be off the ground or the ESC off — outputs go neutral during the update.")
@@ -151,6 +152,12 @@ def main():
         return
 
     cmd = espota + ["-i", ip, "-p", str(config.OTA_PORT), "-r", "-f", BIN]
+    # The car connects back to fetch the file. Windows treats its own hotspot as a public network
+    # and blocks that, except on the app's port, which already has a firewall rule. Listening on
+    # this exact address works even while the app is running.
+    iface = netinfo.iface_for(ip)
+    if iface:
+        cmd += ["-I", iface.ip, "-P", str(config.HTTPS_PORT)]
     pw = ota_password()
     if pw:
         cmd += ["-a", pw]
@@ -158,7 +165,7 @@ def main():
     r = subprocess.run(cmd)
     if r.returncode != 0:
         sys.exit("Upload failed; the car keeps running its current firmware. Common causes: Windows\n"
-                 "Firewall blocking espota's inbound connection (allow it on Private networks), a\n"
+                 "Firewall blocking the car's connection back (allow TCP 8443), a\n"
                  "stale/other OTA password, or weak WiFi. See docs/troubleshooting.md.")
 
     print("Upload done. Waiting for the car to reboot and rejoin WiFi...")
@@ -168,7 +175,7 @@ def main():
               "rolls itself back to the previous version within 2 minutes; power-cycle the car\n"
               "if it still doesn't show up after that.")
         return
-    after = car_fw_version(3.0)
+    after = (tele or {}).get("fw") or car_fw_version(3.0)
     print(f"Car is back at {new_ip}, running firmware {after or '?'}; last boot: "
           f"{protocol.reset_name(tele['reset']) if tele else '?'}")
     if after == firmware_version():

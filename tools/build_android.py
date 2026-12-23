@@ -22,7 +22,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 from rccar import certs, netinfo  # noqa: E402
 
-VERSION_CODE, VERSION_NAME = 2, "1.1"
+VERSION_CODE, VERSION_NAME = 3, "2.0"
 MIN_SDK, TARGET_SDK = 29, 36
 PACKAGE = "app.rccar.camera"
 SRC = os.path.join(REPO, "android")
