@@ -2,6 +2,8 @@
 //
 //   scan -> join the strongest network we know -> up
 //   lost: rejoin the same one at once, then scan again
+//   the laptop goes quiet although our WiFi looks fine: join again (the network may have dropped us
+//   without us hearing it; happens when the motor drowns out the radio)
 //   nothing works for a while: switch the radio off and on (short deep sleep), then open our own
 //   setup WiFi so a phone can tell the car about a new network, while still trying the known ones
 #pragma once
@@ -26,6 +28,7 @@ char netName[33] = "";                // the network we're on or trying
 volatile int netRssi = 0;             // refreshed twice a second; 0 = not connected
 bool setupOn = false;                 // our own setup WiFi is up
 bool setupByHand = false;
+bool netInGear = false;               // driving: motor noise needs a stronger signal
 bool holdRestarts = false;            // unconfirmed new image: a restart would undo it
 wifi_power_t txPower = WIFI_POWER_15dBm;
 
@@ -41,6 +44,7 @@ static int order[MAX_SAVED + 4], numOrder = 0, orderAt = 0;
 static uint32_t stateMs = 0, attemptMs = 0, downMs = 0, setupMs = 0, setupUsedMs = 0;
 static uint8_t rounds = 0, authFails = 0;
 static bool sawKnown = false;
+static uint8_t quietTries = 0;              // times we joined again because the laptop went quiet
 
 const char* wifiReasonText(uint8_t r) {
   switch (r) {
@@ -80,7 +84,7 @@ static void watchSignal(uint32_t now, bool fresh) {
   avg = (avg == 0 || rssi < avg - 8) ? rssi : avg * 0.8f + rssi * 0.2f;     // quick to raise, slow to lower
   int weak = TX_WEAK_RSSI + (txPower == WIFI_POWER_19_5dBm ? 3 : 0);
   int okay = TX_OK_RSSI + (txPower == WIFI_POWER_11dBm ? 0 : 3);
-  wifi_power_t want = avg < weak ? WIFI_POWER_19_5dBm : avg < okay || setupOn ? WIFI_POWER_15dBm : WIFI_POWER_11dBm;
+  wifi_power_t want = avg < weak ? WIFI_POWER_19_5dBm : avg < okay || setupOn || netInGear ? WIFI_POWER_15dBm : WIFI_POWER_11dBm;
   if (want != txPower) setTx(want);
 }
 
@@ -184,7 +188,19 @@ void netBegin() {
 }
 
 // A network was added or removed: try again from the start.
-void netRetry() { rounds = 0; downMs = millis(); startScan(downMs); }
+void netRetry() { rounds = 0; wasUp = false; downMs = millis(); startScan(downMs); }
+
+// Called while our WiFi looks fine. here: the laptop is talking to us. seen: it did since the start.
+void netQuiet(uint32_t now, bool here, bool seen) {
+  static uint32_t quietMs = 0;
+  if (here) { quietTries = 0; quietMs = now; return; }
+  uint32_t since = (int32_t)(stateMs - quietMs) > 0 ? stateMs : quietMs;     // silent for all of this WiFi connection
+  static const uint32_t WAIT[] = { 5000, 10000, 30000, 120000 };
+  if (now - since < (seen ? WAIT[quietTries] : 120000)) return;
+  if (quietTries < 3) quietTries++;
+  setTx(WIFI_POWER_19_5dBm);
+  netRetry();
+}
 
 static void joined(uint32_t now) {
   strlcpy(ipStr, WiFi.localIP().toString().c_str(), sizeof(ipStr));
@@ -193,7 +209,7 @@ static void joined(uint32_t now) {
   rounds = 0;
   sinceOn.radioRestarts = 0;
   watchSignal(now, true);
-  note(EV_WIFI_UP, 0, (int8_t)netRssi);
+  if (quietTries < 2) note(EV_WIFI_UP, 0, (int8_t)netRssi);      // the later ones are routine
   static bool clock = false;
   if (!clock) { clock = true; configTime(0, 0, "pool.ntp.org", "time.google.com"); }
   enter(NET_UP, now);

@@ -652,7 +652,7 @@ def main():
                     "wheel": wheel_ok and input_fresh, "wheelInfo": wheel_info,
                     "wheelStuck": input_ever_fresh and not input_fresh,
                     "notice": "Lift off the gas to continue" if gas_hold and wheel_ok and input_fresh else notice,
-                    "gear": inp.gear,
+                    "gear": inp.gear, "rssi": tele["rssi"] if live else 0,
                     "netError": net_err,
                     "search": None if finder.locked else finder.describe_search(),
                 }

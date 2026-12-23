@@ -25,6 +25,7 @@ static uint32_t restartAt = 0;       // restart a moment later, so the answer st
 static uint8_t restartWhy = 0;
 static bool retryNet = false;
 static uint32_t retryNetAt = 0;
+uint32_t webUsedMs = 0;              // someone is looking at the page: don't change WiFi under them
 
 static String quoted(const char* s) {
   String o = "\"";
@@ -53,6 +54,7 @@ static bool ourName() {
 }
 static bool allowed() {
   if (!ourName()) { refuse(403, "wrong address"); return false; }
+  webUsedMs = millis();
   if (web.method() == HTTP_POST && web.header("X-RC") != "1") { refuse(403, "not from the car's page"); return false; }
   return true;
 }
@@ -123,6 +125,7 @@ static void postDo() {
   DriveStatus d = hook.status();
   if (d.escUs != 1500) { refuse(409, "Stop the car first."); return; }
   if (w == "test") hook.steeringTest();
+  else if (w == "wifi") { retryNet = true; retryNetAt = millis() + 300; }        // join the strongest one
   else if (w == "restart") { restartAt = millis() + 400; restartWhy = EV_RESTART; }
   else if (w == "undo") {
     if (hook.pending() || !Update.rollBack()) { refuse(409, "There is no previous version to go back to."); return; }

@@ -13,10 +13,10 @@
 // Driving runs in its own task that outranks everything else here, so the screen, the web page and
 // WiFi troubles can't delay it.
 
-#define FW_VERSION "3.0.4"
+#define FW_VERSION "3.0.5"
 #define FW_MAJOR 3
 #define FW_MINOR 0
-#define FW_PATCH 4
+#define FW_PATCH 5
 
 #include <WiFi.h>
 #include <ArduinoOTA.h>
@@ -287,6 +287,12 @@ void loop() {
   static uint32_t quietMs = 0;
   if (d.live) { if (!laptop) note(EV_LAPTOP, 0, (int8_t)netRssi); laptop = true; quietMs = now; }
   else if (laptop && now - quietMs > 3000) { laptop = false; if (up) note(EV_LAPTOP_LOST, 0, (int8_t)netRssi); }
+
+  static uint32_t gearMs = 0;
+  if (d.live && d.gear) gearMs = now ? now : 1;
+  netInGear = gearMs && now - gearMs < 10000;
+  bool busy = updatePct >= 0 || otaPendingVerify || setupOn || (webUsedMs && now - webUsedMs < 30000);
+  if (up && still && !busy) netQuiet(now, d.live, quietMs != 0);
 
   // a healthy minute forgives crashes; three without a dip give some motor power back
   static uint32_t easedMs = 0;

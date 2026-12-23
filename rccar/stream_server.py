@@ -28,6 +28,7 @@ import time
 from urllib.parse import urlsplit
 
 try:
+    import aiohttp
     from aiohttp import web, WSMsgType
     import segno
 except ImportError as e:
@@ -497,6 +498,26 @@ async def _keep_hotspot():
                 break
 
 
+async def _better_wifi():
+    """Move a parked car from a weak home WiFi to this laptop's hotspot."""
+    drove, asked = time.monotonic(), -1e9
+    while True:
+        await asyncio.sleep(3)
+        now, car = time.monotonic(), hub.car or {}
+        if car.get("gear") or car.get("state") != "live":
+            drove = now
+        up = hub.values["hotspot"] and any(i.ip == hotspot.HOTSPOT_IP for i in netinfo.interfaces())
+        if not hotspot.car_should_move(car, up, now - drove, now - asked):
+            continue
+        asked = now
+        print(f"The car's WiFi is weak ({car['rssi']} dBm): asking it to pick the strongest one.", flush=True)
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=4)) as http:
+                await http.post(f"http://{car['ip']}/api/do", data={"what": "wifi"}, headers={"X-RC": "1"})
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
+            pass                       # older car software, or it moved already
+
+
 async def _watch_window():
     """App mode: closing the cockpit window stops everything."""
     gone_since = None
@@ -572,7 +593,7 @@ async def main():
     print("=" * 64, flush=True)
 
     tasks = [asyncio.create_task(t) for t in
-             [_watch_network(ssl_ctx), _watch_launcher(), _keep_hotspot()] + ([_watch_window()] if APP_MODE else [])]
+             [_watch_network(ssl_ctx), _watch_launcher(), _keep_hotspot(), _better_wifi()] + ([_watch_window()] if APP_MODE else [])]
     await hub.stop.wait()
     await asyncio.sleep(0.2)               # let the goodbye reach the page
     for t in tasks:

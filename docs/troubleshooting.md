@@ -10,6 +10,10 @@ What the app printed last time is in `.rccar/last-run.log`.
 | "Can't see the gas pedal" | Pedal cable. |
 | A pedal or button does the wrong thing | Settings > Controls > Change next to it. |
 | "Looking for it" next to Car | Restart the car, wait 30 s. If its screen says "WAIT" it can't find its WiFi: turn on the WiFi or hotspot it knows (2.4 GHz). |
+| It stops answering while driving | Wait 15 seconds: it reconnects by itself (car software 3.0.5 and later). If it happens often, charge the car's battery. |
+| It keeps switching itself off and on | The battery is low, or a power plug is loose. |
+| No picture | Is WiFi on in the phone? The phone can be on the home WiFi or on the laptop's hotspot, and so can the car; they don't have to match. |
+| Driving away from home, no internet | Works on the laptop's own hotspot. If it says it wouldn't start, join the laptop to any WiFi first, such as your phone's hotspot. |
 | Teach the car a new WiFi | After a minute without WiFi its screen shows a code: scan it with a phone and pick the WiFi. (Or tap the board's BOOT button, *WiFi setup*.) |
 | The car's screen is dark and it won't drive | It crashed three times and is in safe mode. Switch it off and on. |
 | The car pulls to one side | D-pad left / right on the wheel while driving straight. |
@@ -20,11 +24,12 @@ What the app printed last time is in `.rccar/last-run.log`.
 | Car pulls to one side | Settings > Controls > Straight-line trim. At +-120 it's at the limit: re-seat the servo arm. |
 | Picture sideways or upside down | Press R, or Settings > Video > Rotate. |
 | Choppy picture | Settings > Video > 480p. |
-| Phone app keeps saying "Looking for your laptop" | Is RC Car open on the laptop, and the phone on the same WiFi or on the laptop's hotspot? |
+| Phone app keeps saying "Looking for your laptop" | Is RC Car open on the laptop, and the phone on the home WiFi or on the laptop's hotspot? |
 | Phone app says "New laptop found" | Normal on another laptop, or after deleting `.rccar`. Tap *Use this laptop*. |
 | Phone screen went dark while streaming | Normal, it saves heat and battery. Touch it. |
 | "Lift off the gas" and nothing moves | Safety: release the gas once. |
 | Nothing opens at all | Run `RC Car.cmd` in the project folder. |
+| This PC broke | Everything needed is in *Documents/RC Car backup* (made by `python tools/backup.py`); its READ ME says how. |
 
 The rest of this page is background and older problems.
 

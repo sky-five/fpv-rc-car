@@ -572,5 +572,79 @@ class WheelFeelTests(unittest.TestCase):
             time.sleep(0.3)
 
 
+
+class Hotspot(unittest.TestCase):
+    CAR = {"state": "live", "gear": 0, "rssi": -78, "ip": "192.168.2.118"}
+
+    def test_moves_a_parked_car_from_weak_wifi_only(self):
+        from rccar.hotspot import car_should_move as move
+        self.assertTrue(move(self.CAR, True, 20, 1e9))
+        for change in ({"gear": 1}, {"gear": 6}, {"rssi": -55}, {"rssi": 0}, {"ip": "192.168.137.102"}, {"state": "failsafe"}):
+            self.assertFalse(move({**self.CAR, **change}, True, 20, 1e9), change)
+        self.assertFalse(move(self.CAR, False, 20, 1e9), "no hotspot")
+        self.assertFalse(move(self.CAR, True, 5, 1e9), "only just parked")
+        self.assertFalse(move(self.CAR, True, 20, 60), "asked a minute ago")
+        self.assertFalse(move({}, True, 20, 1e9), "no car yet")
+
+
+
+class CarBatteryEstimate(unittest.TestCase):
+    def setUp(self):
+        from rccar.battery import CarBattery
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.dir.name, "b.json")
+        self.b = CarBattery(self.path)
+        self.now, self.up = 1000.0, 5
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def drive(self, minutes, power=0, drv=1, reset=3, dt=0.5):
+        for _ in range(int(minutes * 60 / dt)):
+            self.now += dt; self.up += dt
+            self.b.update({"up": int(self.up), "escOff": int(power * 500), "drv": drv, "reset": reset}, self.now, 1e9 + self.now)
+
+    def restart(self, reset=1, away=5):
+        self.now += away; self.up = 0
+        self.drive(0.02, reset=reset)
+
+    def test_unknown_until_it_was_charged(self):
+        self.drive(1); self.assertFalse(self.b.status(1500)["known"])
+        self.b.charged(1500); s = self.b.status(1500)
+        self.assertEqual((s["known"], s["percent"], s["weak"]), (True, 100, False))
+
+    def test_driving_empties_it_faster_than_waiting(self):
+        self.b.charged(1500); self.drive(20); waiting = self.b.status(1500)
+        self.assertGreaterEqual(waiting["percent"], 90)
+        self.drive(20, 0.35); driving = self.b.status(1500)
+        self.assertTrue(20 <= driving["percent"] <= 45, driving)
+        self.assertLess(driving["minutes"], waiting["minutes"])
+        self.drive(5, 0.35, drv=2); self.assertGreaterEqual(self.b.status(1500)["percent"], driving["percent"] - 5, "braking costs nothing")
+
+    def test_carries_on_after_a_restart_of_the_app(self):
+        from rccar.battery import CarBattery
+        self.b.charged(1500); self.drive(15, 0.4); before = self.b.status(1500)["percent"]; self.b.save()
+        self.b = CarBattery(self.path); self.up += 3600; self.now += 3600; self.drive(0.1)
+        after = self.b.status(1500)["percent"]
+        self.assertTrue(before - 25 <= after < before, "an hour switched on counts too")
+
+    def test_cutting_out_means_empty_and_it_learns(self):
+        self.b.charged(1500); self.drive(15, 0.35); self.restart(); self.assertFalse(self.b.weak, "once can be anything")
+        self.restart(); s = self.b.status(1500); self.assertEqual((s["weak"], s["percent"]), (True, 0))
+        self.b.charged(1500); self.assertFalse(self.b.weak)
+        self.drive(7.5, 0.35); self.assertTrue(40 <= self.b.status(1500)["percent"] <= 60, self.b.status(1500))
+
+    def test_switching_off_for_a_while_or_an_update_is_no_cut_out(self):
+        self.b.charged(1500); self.drive(1)
+        for _ in range(3): self.restart(away=600)
+        for _ in range(3): self.restart(reset=3)
+        self.assertFalse(self.b.weak)
+
+    def test_a_bigger_battery_never_reads_empty_while_it_drives(self):
+        self.b.charged(500)
+        for _ in range(60):
+            self.drive(1, 0.5); self.assertGreaterEqual(self.b.status(500)["percent"], 5)
+
+
 if __name__ == "__main__":
     unittest.main()
