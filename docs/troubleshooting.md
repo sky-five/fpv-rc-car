@@ -10,7 +10,11 @@ What the app printed last time is in `.rccar/last-run.log`.
 | "Can't see the gas pedal" | Pedal cable. |
 | A pedal or button does the wrong thing | Settings > Controls > Change next to it. |
 | "Looking for it" next to Car | Restart the car, wait 30 s. If its screen says "WAIT" it can't find its WiFi: turn on the WiFi or hotspot it knows (2.4 GHz). |
-| It stops answering while driving | Wait 15 seconds: it reconnects by itself (car software 3.0.5 and later). If it happens often, charge the car's battery. |
+| It stops answering while driving | Wait 10 seconds: it reconnects by itself (car software 3.0.8 and later). If it happens often, charge the car's battery. |
+| The guide lines don't fit | Settings > Video > Guide lines: set the camera height and the car's width. The turning circle is measured while you drive bends; give it a minute. |
+| The horn is silent | It comes from the phone. Turn up the phone's volume with its buttons. |
+| Behind the car it's too dark | Switch the headlights on: in reverse the phone's screen turns bright white. |
+| The warning sound annoys | Settings > Display and sound: choose another chime, change the volume, or switch it off. |
 | It keeps switching itself off and on | The battery is low, or a power plug is loose. |
 | No picture | Is WiFi on in the phone? The phone can be on the home WiFi or on the laptop's hotspot, and so can the car; they don't have to match. |
 | Driving away from home, no internet | Works on the laptop's own hotspot. If it says it wouldn't start, join the laptop to any WiFi first, such as your phone's hotspot. |

@@ -18,7 +18,7 @@ All multi-byte fields are little-endian, structs are packed. Sources of truth:
 | brake | u16 | 0 … 1000 |
 | handbrake | u16 | always 0 since December 2026 |
 | gear | u8 | 0 N · 1–5 forward · 6 and 7 reverse R1 and R2 (firmware 3 also accepts 8) |
-| flags | u8 | `0x01` unused · `0x02` trim left · `0x04` trim right · `0x08` trim reset · `0x10` the laptop hears the car (without it for 1 s, the car sends louder and joins the WiFi again) |
+| flags | u8 | `0x01` unused · `0x02` trim left · `0x04` trim right · `0x08` trim reset · `0x10` the laptop hears the car (3.0.8: without it for about 3 s, the car restarts its radio) · `0x20` the laptop's app is closing |
 
 The car treats any valid packet as "the controller is here": it resets the
 failsafe timer and sends telemetry back to that packet's source address/port.
@@ -57,7 +57,7 @@ understands all three.
 | txDbm | i8 | WiFi transmit power, dBm (v4) |
 | upSec | u32 | seconds since this boot (v4) |
 | steerOff | i16 | real servo position, µs from centre (v5) |
-| bits | u8 | `1` ready to drive · `2` steering test · `4` setup WiFi on · `8` new version on trial (v5) |
+| bits | u8 | `1` ready to drive · `2` steering test · `4` setup WiFi on · `8` new version on trial · `16` fixed 6 Mbit/s sending speed (v5) |
 | fw | 3 × u8 | firmware version (v5) |
 
 History: v5 (December 2026) added `steerOff` to `fw`; v4 (December 2026) added `dips` to `upSec`; v3 (June 2026) added `rssi`, `resetReason` and `freeHeapKb` to v1.

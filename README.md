@@ -59,7 +59,7 @@ Click **Settings** (or press Esc). Everything applies immediately and is remembe
 | Controls | Live view of your wheel, change any button or pedal, straight-line trim, guided setup for a new wheel |
 | Car | The car's own page: steering travel, motor power, its WiFi networks, what went wrong when, updates |
 | Video | Quality, frame rate, lens, zoom, headlights (phone flash), rotate, mirror, brightness |
-| Display and sound | Dashboard size and colour, engine sound, connection alarm, start in fullscreen |
+| Display and sound | Dashboard size and colour, engine sound, warning chime, horn sound, start in fullscreen |
 | Connection | What's connected, **Find the problem**, start the laptop's hotspot automatically, restart, drive logs |
 
 **A different wheel?** A Fanatec ClubSport V2.5 and a Logitech G29 (with shifter) work as they

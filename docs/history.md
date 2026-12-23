@@ -69,6 +69,14 @@
     dropped the car and the car didn't notice, so it waited until it was switched off and on. 3.0.5 joins
     again after 5 s of silence and never uses the weakest radio power in gear.
   - Battery gauges, spoken warnings, speed hold, arrow keys as a backup, headlights by themselves.
+  - Later that day, answers from the car still got lost while driving. The logs showed why: none lost when parked,
+    but 7% at -54 dBm, 20-30% at -60 and 40% at -72 as soon as it moved, on two different networks, with the motor
+    off too. The chip guesses a sending speed and learns too slowly from ten small messages a second. 3.0.8 always
+    sends at 6 Mbit/s (`steadyRate` in `net.h`, bundling switched off through `build_opt.h`), and when the laptop
+    can't hear it, it restarts its radio after 2 s instead of 30 (`quiet.h`).
+  - Zoom happens on the laptop now (the phone's browser part doesn't offer it). Guide lines come from real
+    measurements, and the phone's gyro learns the car's turning circle. Road feel, gear kick and crash jolt in the wheel,
+    soft chimes, horn sounds, a view that glides, and a white phone screen as reversing light.
   - Centring the wheel from the laptop made it vibrate around the middle. Only the base's own spring is used.
 
 ## What the drive logs say
