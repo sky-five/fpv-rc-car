@@ -27,7 +27,7 @@ SHIFT_DEBOUNCE_S = 0.06
 
 # Everything a wheel button can do besides driving. Acted on by stream_server.py.
 ACTIONS = {
-    "neutral": "Stop: neutral", "look_back": "Look back (hold)", "slow": "Slow mode",
+    "neutral": "Stop: neutral", "cruise": "Hold this speed", "look_back": "Look back (hold)", "slow": "Slow mode",
     "limit_down": "Speed limit down", "limit_up": "Speed limit up",
     "zoom_in": "Zoom in", "zoom_out": "Zoom out", "recentre": "Reset the view", "lens": "Next camera lens",
     "headlights": "Headlights", "horn": "Horn", "menu": "Quick menu", "legend": "Show the button guide",
@@ -85,7 +85,7 @@ def missing_parts(profile, devs):
 
 
 # ClubSport Formula rim, button numbers from its manual (the pictures are in rccar/web/wheel.js).
-_FORMULA = {"photo": 1, "look_back": 2, "legend": 3, "record": 4, "headlights": 7, "hud": 8, "guides": 9,
+_FORMULA = {"photo": 1, "look_back": 2, "legend": 3, "record": 4, "headlights": 7, "cruise": 8, "guides": 9,
             "horn": 10, "slow": 11, "lens": 12, "neutral": 22, "limit_down": 23, "limit_up": 24,
             "menu": 25, "recentre": 26}
 
@@ -259,6 +259,18 @@ def read_button(b, devs):
     return b["btn"] < len(d.buttons) and d.buttons[b["btn"]]
 
 
+def keyboard_fields(k, s):
+    """Backup when there is no wheel: arrow keys on the laptop. k: steer -1..1, gas -1..1, brake 0/1."""
+    try:
+        steer, gas = clamp(float(k.get("steer", 0)), -1, 1), clamp(float(k.get("gas", 0)), -1, 1)
+    except (TypeError, ValueError):
+        steer = gas = 0.0
+    if k.get("brake"):
+        return (int(tune_steer(steer, s) * 1000), 0, int(s["brake_strength"] * 10), 0, 6 if gas < 0 else 1, 0)
+    limit = s["reverse_slow"] if gas < 0 else min(s["slow_speed"], s["top_speed"])
+    return (int(tune_steer(steer, s) * 1000), int(gas * limit * 10), 0, 0, 6 if gas < 0 else 1 if gas else 0, 0)
+
+
 class Gearbox:
     """Sequential gears for paddles: R2 <- R1 <- N -> 1 -> 2 -> 3 -> 4 -> 5, or R N D."""
 
@@ -295,9 +307,11 @@ class Mapper:
         self.last_edge = {"up": -1.0, "down": -1.0}
         self.held = None                 # action buttons currently down
         self.actions = []                # (action, pressed) since last asked
+        self.cruise_pressed = False
         self.menu = False                # quick menu open: the D-pad steers the menu, not the trim
         self.look = (0.0, 0.0)           # thumb stick, right and down positive
         self.power, self.power_t = 0.0, clock()
+        self.cruise = None               # (gear, power) while holding a speed
         self.raw = (0.0, 0.0)            # steering and gas before tuning, for display
         self.notice = ""
         self.notice_until = 0.0
@@ -340,13 +354,28 @@ class Mapper:
             held |= {a for a, d in NAV.items() if read_button({"dev": pad, "hat": 0, "dir": d}, devs)}
         if self.held is not None:
             for a in held ^ self.held:
-                self.actions.append((a, a in held))
+                if a == "cruise":
+                    self.cruise_pressed = self.cruise_pressed or a in held
+                else:
+                    self.actions.append((a, a in held))
         self.held = held
         return held
 
     def take_actions(self):
         out, self.actions = self.actions, []
         return out
+
+    def _cruise(self, gear, power, brake, now):
+        """Hold the power of this moment. Brake, a gear change, neutral or the button again ends it."""
+        pressed, self.cruise_pressed = self.cruise_pressed, False
+        if self.cruise and (pressed or brake > 0.05 or gear != self.cruise[0]):
+            self.cruise = None
+            self._say("Speed hold off", now)
+        elif pressed and 1 <= gear <= 5 and power > 0.03:
+            self.cruise = (gear, power)
+        elif pressed:
+            self._say("Speed hold: drive forward first", now)
+        return max(power, min(self.cruise[1], self.power_limit(gear))) if self.cruise else power
 
     def _look(self, devs):
         b = self.p.get("look")
@@ -388,6 +417,8 @@ class Mapper:
             drive = self._ramp(tune_gas(gas, s), now) * self.power_limit(gear)
             if gear in protocol.REVERSE_GEARS:
                 drive = -drive
+        brake = read_pedal(self.p["brake"], devs)
+        drive = self._cruise(gear, drive, brake, now)
         steer = read_steer(self.p["steer"], devs, s["steer_sens"] / 100)
         self.raw = (steer, gas)
         self._look(devs)
@@ -396,7 +427,7 @@ class Mapper:
                  | (protocol.FLAG_TRIM_R if read_button(trim.get("right"), devs) else 0)
                  | (protocol.FLAG_TRIM_RST if read_button(trim.get("reset"), devs) else 0))
         return (int(round(tune_steer(steer, s) * 1000)), int(round(drive * 1000)),
-                int(round(read_pedal(self.p["brake"], devs) * s["brake_strength"] * 10)), 0, gear, flags)
+                int(round(brake * s["brake_strength"] * 10)), 0, gear, flags)
 
     def current_notice(self):
         return self.notice if self.clock() < self.notice_until else ""

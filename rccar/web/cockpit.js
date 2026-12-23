@@ -6,9 +6,10 @@ const v = $("v");
 let ws, S = {}, status = null, camcaps = {};
 let hideStart = false, forcePhone = false, videoPlaying = false, stopped = false;
 let lastTele = 0, tele = null, videoText = "", phoneInfo = null, dipUntil = 0;
+let cruise = false, warnText = "", warnUntil = 0;
 const POWER_DIP = 9;               // the car's board restarted because its voltage dropped
 let look = { x:0, y:0, z:1 };       // looking around with the thumb stick
-const listeners = { setup: [], live: [], settings: [], status: [], camcaps: [], pressed: [], look: [], said: [], wheelbutton: [] };
+const listeners = { setup: [], live: [], settings: [], status: [], camcaps: [], pressed: [], look: [], said: [], wheelbutton: [], cruise: [] };
 const on = (type, fn) => listeners[type].push(fn);
 const emit = (type, d) => listeners[type].forEach((fn) => fn(d));
 
@@ -119,7 +120,7 @@ const gearName = (g) => g === 0 ? "N" : g >= 6 ? (S.gearbox === "auto" ? "R" : "
 function drawGear(g) {
   $("gear").textContent = gearName(g);
   $("gear").classList.toggle("rev", g >= 6);
-  $("gearsub").textContent = g === 0 ? "neutral" : g >= 6 ? "reverse" : S.slow_mode ? `slow, ${Math.min(S.slow_speed, S.top_speed)}%` : S.top_speed < 100 ? `limit ${S.top_speed}%` : "forward";
+  $("gearsub").textContent = g === 0 ? "neutral" : g >= 6 ? "reverse" : cruise ? "holding speed" : S.slow_mode ? `slow, ${Math.min(S.slow_speed, S.top_speed)}%` : S.top_speed < 100 ? `limit ${S.top_speed}%` : "forward";
 }
 
 function onTelemetry(d) {
@@ -159,7 +160,7 @@ function checks() {
     : w.ok ? ["ok", w.name] : ["bad", w.problem + (w.needsSetup ? "" : " Turn it on, and check it's in PC mode.")];
   const car = !c ? ["wait", "Starting…"]
     : c.netError ? ["bad", "This laptop has no network. Join your home WiFi."]
-    : c.state === "live" ? ["ok", `Connected${tele && tele.rssi > -72 ? "" : ", weak signal"}${carPower()}`]
+    : c.state === "live" ? ["ok", `Connected${tele && tele.rssi > -72 ? "" : ", weak signal"}. ${carBattery()}${carPower()}`]
     : c.state === "failsafe" ? ["wait", "Found it, connecting…"]
     : status.hotspot ? ["bad", status.hotspot]
     : ["wait", net ? "Looking for it. Switch the car on and wait 30 seconds. If its little screen stays on “WAIT”, it can't find a WiFi it knows. Your home WiFi and this laptop's hotspot both work."
@@ -181,8 +182,50 @@ function carPower() {
 
 function phoneTrouble() {
   const i = status && status.phone && phoneInfo;
-  return !i ? "" : i.heat >= 4 || i.temp >= 46 ? `The phone is hot (${Math.round(i.temp)}°C): let it cool down` : i.battery <= 15 && !i.charging ? `The phone's battery is low (${i.battery}%)` : "";
+  return !i ? "" : i.heat >= 4 || i.temp >= 46 ? `The phone is hot (${Math.round(i.temp)}°C): let it cool down` : i.battery <= 20 && !i.charging ? `The phone's battery is low (${i.battery}%)` : "";
 }
+
+// ---------------------------------------------------------------- batteries and spoken warnings
+let saidLost = -1;                  // -1 connected, 0 announced, else since when it's gone
+function say(text) {
+  if (!S.voice || !window.speechSynthesis) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text); u.lang = "en-US"; u.rate = 1.05; speechSynthesis.speak(u);
+}
+function warn(text, spoken) { warnText = text; warnUntil = performance.now() + 8000; say(spoken || text); }
+
+function drawBattery(id, percent, text) {
+  const e = $(id), icon = e.firstElementChild;
+  show(id, S.hud_battery && text);
+  icon.className = "batt" + (percent == null || percent > 40 ? "" : percent > 20 ? " mid" : " low");
+  icon.firstElementChild.style.width = (percent || 0) + "%";
+  e.lastElementChild.textContent = text;
+}
+const lasts = (min) => min >= 90 ? `${Math.round(min / 30) / 2} h` : `${min} min`;
+function carBattery() {
+  const b = status && status.battery;
+  return !b ? "" : b.weak ? "It keeps switching off by itself: charge its battery" : b.known ? `Battery about ${b.percent}%, ${lasts(b.minutes)} left` : "Battery unknown: press “I charged the car” after charging it";
+}
+const told = {};
+function lowBattery(name, percent, spoken) {           // once at 20, again at 10 and 5
+  const at = percent == null ? 100 : percent <= 5 ? 5 : percent <= 10 ? 10 : percent <= 20 ? 20 : 100;
+  if (at < (told[name] || 100)) warn(`${spoken}: about ${percent}% left`);
+  if (at < (told[name] || 100) || percent > 25) told[name] = at;
+}
+let weakSince = 0, weakTold = -1e9, cutTold = false;
+function watchLevels(live) {
+  const i = status && status.phone && phoneInfo, b = status && status.battery, now = performance.now();
+  drawBattery("batt_phone", i ? i.battery : null, i ? `Phone ${i.battery}%${i.charging ? ", charging" : i.hours ? ` · ${lasts(i.hours * 60)}` : ""}` : "");
+  drawBattery("batt_car", b && b.known ? b.percent : null, !b ? "" : b.weak ? "Car: charge it" : b.known ? `Car ~${b.percent}% · ${lasts(b.minutes)}` : "Car ?");
+  lowBattery("phone", i && !i.charging ? i.battery : null, "Phone battery is low");
+  lowBattery("car", b && b.known && !b.weak ? b.percent : null, "Car battery is low");
+  if (b && b.weak && !cutTold) warn("The car keeps switching off by itself. Charge its battery.");
+  cutTold = !!(b && b.weak);
+  if (!live || !tele || !tele.rssi || tele.rssi > -78) weakSince = 0;
+  else if (!weakSince) weakSince = now;
+  else if (now - weakSince > 2500 && now - weakTold > 30000) { weakTold = now; warn("Weak signal. Turn back.", "Weak signal"); }
+}
+$("b_charged").onclick = () => api("/api/app", { do:"charged" }).then(() => { $("b_charged").textContent = "Counting from full"; setTimeout(() => $("b_charged").textContent = "I charged the car", 3000); }).catch(() => {});
 
 let wasLive = false, lastDraw = "";
 function refresh() {
@@ -194,8 +237,6 @@ function refresh() {
   drawGear(c ? c.gear : 0);
   $("vstat").textContent = videoPlaying ? videoText : "no video";
   $("linktxt").textContent = c && c.state === "live" ? (tele ? tele.rssi + " dBm" : "car") : "no car";
-  const i = status && status.phone && phoneInfo;
-  $("pstat").textContent = i ? `phone ${i.battery}%${i.charging ? ", charging" : i.hours ? ` · ${i.hours} h left` : ""}` : ""; show("pstat", !!i);
   const html = JSON.stringify(list);
   if (html !== lastDraw) {
     lastDraw = html;
@@ -220,14 +261,18 @@ function refresh() {
 
   // one red banner for whatever stops you driving, one yellow hint for the driver
   const bad = driving && !status ? "Lost contact with the RC Car app. Reconnecting…"
-    : driving && list[0][1] === "bad" ? "Wheel: " + list[0][2]
+    : driving && list[0][1] === "bad" ? (/^Wheel/.test(list[0][2]) ? "" : "Wheel: ") + list[0][2] + (S.keys && c && c.state === "live" ? " Until then the arrow keys drive." : "")
     : driving && list[1][1] !== "ok" ? (wasLive ? "Lost the car. Reconnecting…" : "Car not connected yet") : "";
   $("banner").textContent = bad; const menu = !$("settings").classList.contains("hidden") || !$("wizard").classList.contains("hidden");
   show("banner", !!bad && !menu);
   const live = !!(c && c.state === "live");
-  const hint = live && c.notice || live && performance.now() < dipUntil && "The car's power dipped and it restarted." + (tele && tele.power < 100 ? ` Motor limited to ${tele.power}%.` : "") || phoneTrouble();
+  if (!live || !c.gear) cruise = false;
+  watchLevels(live);
+  const hint = live && c.notice || live && performance.now() < dipUntil && "The car's power dipped and it restarted." + (tele && tele.power < 100 ? ` Motor limited to ${tele.power}%.` : "") || performance.now() < warnUntil && warnText || phoneInfo && phoneInfo.battery > 20 && phoneTrouble();
   $("toast").textContent = hint || ""; show("toast", !!hint && driving && !menu);
-  if (wasLive && !live && S.alarm) beep();
+  if (wasLive && !live) { if (S.alarm) beep(); if (saidLost < 0) { saidLost = performance.now(); } }
+  if (saidLost >= 0 && live) { if (saidLost === 0) say("Car connected"); saidLost = -1; }
+  if (saidLost > 0 && performance.now() - saidLost > 1500) { saidLost = 0; say("Lost the car"); }
   if (live) wasLive = true; else if (!c) wasLive = false;
   if (!live) engine(0);
 }

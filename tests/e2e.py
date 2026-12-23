@@ -2,7 +2,8 @@
 End-to-end check with no hardware: fake car + fake wheel + two real (headless) browsers,
 one of them playing the phone with a fake camera. Uses its own ports and state folder, so
 it can run next to the real app.      python tests/e2e.py [screenshot folder]
-Several at once: give each its own ports with RC_E2E_SHIFT=10, 20, ...
+Its three parts run side by side, each with its own app, car and ports. One only:
+python tests/e2e.py --part driving
 """
 import asyncio
 import base64
@@ -20,7 +21,9 @@ EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 BASE, TWIN = "g|8|108|1", "g|12|63|4"
 NAME = "FANATEC ClubSport Wheel Base V2.5"
 NOWIN = subprocess.CREATE_NO_WINDOW
-SHIFT = int(os.environ.get("RC_E2E_SHIFT", 0))
+PARTS = ["driving", "settings", "backup"]
+PART = sys.argv[sys.argv.index("--part") + 1] if "--part" in sys.argv else None
+SHIFT = PARTS.index(PART) * 10 if PART else 0
 
 
 # A drawn camera. Edge's own fake device sometimes ends by itself after a second.
@@ -180,116 +183,142 @@ async def main(shots):
             assert await ph.js("guessUltraWide([{label:'camera2 0, facing back',deviceId:'a'},{label:'camera2 2, facing back',deviceId:'b'}])") == "b"
             print("  ok    lenses named, widest chosen")
             await ph.js("phoneInfo({battery:9,charging:false,temp:31})")
-            await ui.until("/battery is low \\(9%\\)/.test($('toast').textContent)", "warns when the phone's battery is low")
+            await ui.until("/battery is low: about 9%/.test($('toast').textContent)", "warns when the phone's battery is low")
             await ph.js("phoneInfo({battery:80,charging:false,temp:31})")
             await ui.until("$('toast').classList.contains('hidden')", "and stops when it's fine")
+            await ui.until("/Phone 80%/.test($('batt_phone').textContent) && /Car \\?/.test($('batt_car').textContent)", "both batteries on the dashboard, the car's not known yet")
+            await ui.js("$('b_charged').click()")
+            await ui.until("/Car ~100%/.test($('batt_car').textContent)", "after charging it counts from full")
 
-            print("driving")
-            await wheel.press(4)
-            await ui.until("$('gear').textContent==='1'", "right paddle: 1st gear")
-            await wheel.press(4); await wheel.axis(1, -1); await wheel.axis(0, 0.1)
-            await ui.until("tele.gear===2 && tele.escOff===200 && tele.steer>450", "2nd gear, full gas, half steering reach the car")
-            await shot("2-driving")
-            await wheel.axis(1, 1); await wheel.axis(0, 0)
-            for _ in range(3): await wheel.press(5)
-            await ui.until("$('gear').textContent==='R1'", "left paddle down to reverse")
-            await ph.until("curFacing==='user'", "phone flips to the rear view")
-            await wheel.axis(1, -1); await ui.until("tele.escOff===-175", "R1 is 35%")
-            await wheel.press(5)
-            await ui.until("$('gear').textContent==='R2' && tele.escOff===-250", "R2 is faster: 50%")
-            await wheel.axis(1, 1)
-            for _ in range(2): await wheel.press(4)
-            await ph.until("curFacing==='environment'", "and back to the front view")
-            await wheel.axis(1, -1); await wheel.press(4)
-            await ui.until("/Lift off/.test($('toast').textContent)", "refuses 1st gear with the gas down, and says why")
-            await wheel.axis(1, 1)
-            assert wheel.ranges()[-1] == 180, wheel.ranges()
-            print("  ok    the wheel stops at 180 degrees while driving")
+            if PART == "driving":
+                print("driving")
+                await wheel.press(4)
+                await ui.until("$('gear').textContent==='1'", "right paddle: 1st gear")
+                await wheel.press(4); await wheel.axis(1, -1); await wheel.axis(0, 0.1)
+                await ui.until("tele.gear===2 && tele.escOff===200 && tele.steer>450", "2nd gear, full gas, half steering reach the car")
+                await shot("2-driving")
+                await wheel.axis(1, 1); await wheel.axis(0, 0)
+                for _ in range(3): await wheel.press(5)
+                await ui.until("$('gear').textContent==='R1'", "left paddle down to reverse")
+                await ph.until("curFacing==='user'", "phone flips to the rear view")
+                await wheel.axis(1, -1); await ui.until("tele.escOff===-175", "R1 is 35%")
+                await wheel.press(5)
+                await ui.until("$('gear').textContent==='R2' && tele.escOff===-250", "R2 is faster: 50%")
+                await wheel.axis(1, 1)
+                for _ in range(2): await wheel.press(4)
+                await ph.until("curFacing==='environment'", "and back to the front view")
+                await wheel.axis(1, -1); await wheel.press(4)
+                await ui.until("/Lift off/.test($('toast').textContent)", "refuses 1st gear with the gas down, and says why")
+                await wheel.axis(1, 1)
+                assert wheel.ranges()[-1] == 180, wheel.ranges()
+                print("  ok    the wheel stops at 180 degrees while driving")
 
-            print("wheel buttons")
-            await wheel.press(2); await ui.until("!$('legend').classList.contains('hidden') && document.querySelectorAll('.rim .lab').length>=20", "button guide opens")
-            wheel.down = [6]; wheel.write(); await ui.until("document.querySelectorAll('.rim .on').length===2", "a pressed button lights up")
-            await shot("8-guide"); wheel.down = []; wheel.write()
-            await ui.until("S.headlights===true", "and does its job"); await wheel.press(6)
-            await wheel.press(2); await ui.until("$('legend').classList.contains('hidden')", "guide closes")
-            await wheel.press(22); await ui.until("S.top_speed===95 && /95%/.test($('said').textContent)", "speed limit from the wheel")
-            await wheel.press(23); await ui.until("S.top_speed===100", "and back up")
-            await wheel.pad(1, 0); await ui.until("tele.trim===2", "D-pad trims the steering"); await wheel.pad(-1, 0)
-            await wheel.press(24); await ui.until("menuOpen && !$('menu').classList.contains('hidden')", "quick menu opens")
-            await asyncio.sleep(0.2); await wheel.pad(0, -1); await ui.until("menuAt===1", "D-pad moves in the menu")
-            await wheel.pad(1, 0); await ui.until("S.reverse_slow===40 && tele.trim===0", "changes a value, and doesn't trim"); await shot("9-menu")
-            await wheel.pad(-1, 0); await wheel.press(24); await ui.until("!menuOpen", "menu closes")
-            await wheel.axis(2, 1); await ui.until("look.x===1 && /-35/.test(v.style.transform)", "thumb stick looks around"); await wheel.axis(2, 0)
-            await wheel.press(8); await ui.until("S.guides && $('ln_l').getAttribute('d')", "guide lines"); await shot("10-lines"); await wheel.press(8)
-            await wheel.press(10); await ui.until("S.slow_mode", "slow mode"); await wheel.press(10)
-            wheel.down = [9]; wheel.write(); await ph.until("!!hornOn", "horn sounds on the phone"); wheel.down = []; wheel.write(); await ph.until("!hornOn", "and stops")
-            await wheel.press(0); await wheel.press(3); await ui.until("!!recorder", "recording")
-            await asyncio.sleep(2.5); await wheel.press(3); await ui.until("!recorder && /Video saved/.test($('said').textContent)", "recording saved")
-            media = {os.path.splitext(n)[1]: os.path.getsize(os.path.join(tmp, "media", n)) for n in os.listdir(os.path.join(tmp, "media"))}
-            assert media.get(".jpg", 0) > 5000 and max(media.get(".mp4", 0), media.get(".webm", 0)) > 20000, media
-            print("  ok    photo and video files are there", media)
-            await wheel.press(4); await wheel.press(21); await ui.until("$('gear').textContent==='N'", "stop button: neutral")
-            await ph.js("dim(true)"); await asyncio.sleep(1.5)
-            await ui.until("videoPlaying && frozenSince===0", "phone draws nothing, picture keeps coming"); await ph.js("dim(false)")
-            assert await ph.js("!!preview.srcObject"), "preview back"
+                print("wheel buttons")
+                await wheel.press(2); await ui.until("!$('legend').classList.contains('hidden') && document.querySelectorAll('.rim .lab').length>=20", "button guide opens")
+                wheel.down = [6]; wheel.write(); await ui.until("document.querySelectorAll('.rim .on').length===2", "a pressed button lights up")
+                await shot("8-guide"); wheel.down = []; wheel.write()
+                await ui.until("S.headlights===true", "and does its job"); await wheel.press(6)
+                await wheel.press(2); await ui.until("$('legend').classList.contains('hidden')", "guide closes")
+                await wheel.press(22); await ui.until("S.top_speed===95 && /95%/.test($('said').textContent)", "speed limit from the wheel")
+                await wheel.press(23); await ui.until("S.top_speed===100", "and back up")
+                await wheel.pad(1, 0); await ui.until("tele.trim===2", "D-pad trims the steering"); await wheel.pad(-1, 0)
+                await wheel.press(24); await ui.until("menuOpen && !$('menu').classList.contains('hidden')", "quick menu opens")
+                await asyncio.sleep(0.2); await wheel.pad(0, -1); await ui.until("menuAt===2", "D-pad moves in the menu")
+                await wheel.pad(1, 0); await ui.until("S.reverse_slow===40 && tele.trim===0", "changes a value, and doesn't trim"); await shot("9-menu")
+                await wheel.pad(-1, 0); await wheel.press(24); await ui.until("!menuOpen", "menu closes")
+                await wheel.axis(2, 1); await ui.until("look.x===1 && /-35/.test(v.style.transform)", "thumb stick looks around"); await wheel.axis(2, 0)
+                await wheel.press(4); await wheel.axis(1, -1); await ui.until("tele.escOff===100", "1st gear, full gas")
+                await wheel.press(7); await wheel.axis(1, 1); await asyncio.sleep(0.4)
+                await ui.until("tele.escOff===100 && $('gearsub').textContent==='holding speed'", "speed hold: keeps going without the gas"); await shot("11-hold")
+                await wheel.axis(5, -0.4); await ui.until("tele.escOff<=0 && $('gearsub').textContent!=='holding speed'", "the brake ends it"); await wheel.axis(5, 1)
+                await asyncio.sleep(0.4); assert await ui.js("tele.escOff") == 0, "stays off"
+                await wheel.press(5)
+                await wheel.press(8); await ui.until("S.guides && $('ln_l').getAttribute('d')", "guide lines"); await shot("10-lines"); await wheel.press(8)
+                await wheel.press(10); await ui.until("S.slow_mode", "slow mode"); await wheel.press(10)
+                wheel.down = [9]; wheel.write(); await ph.until("!!hornOn", "horn sounds on the phone"); wheel.down = []; wheel.write(); await ph.until("!hornOn", "and stops")
+                await wheel.press(0); await wheel.press(3); await ui.until("!!recorder", "recording")
+                await asyncio.sleep(2.5); await wheel.press(3); await ui.until("!recorder && /Video saved/.test($('said').textContent)", "recording saved")
+                media = {os.path.splitext(n)[1]: os.path.getsize(os.path.join(tmp, "media", n)) for n in os.listdir(os.path.join(tmp, "media"))}
+                assert media.get(".jpg", 0) > 5000 and max(media.get(".mp4", 0), media.get(".webm", 0)) > 20000, media
+                print("  ok    photo and video files are there", media)
+                await wheel.press(4); await wheel.press(21); await ui.until("$('gear').textContent==='N'", "stop button: neutral")
+                await ph.js("dim(true)"); await asyncio.sleep(1.5)
+                await ui.until("videoPlaying && frozenSince===0", "phone draws nothing, picture keeps coming"); await ph.js("dim(false)")
+                assert await ph.js("!!preview.srcObject"), "preview back"
 
-            print("settings")
-            await ui.js("openSettings('driving')")
-            await ui.until("document.querySelectorAll('.set').length>=14", "settings page built")
-            await asyncio.sleep(0.3); await shot("3-settings-driving")
-            await ui.js("[...document.querySelectorAll('.modes button')][0].click()")
-            await ui.until("S.top_speed===35 && document.querySelector('.modes button').getAttribute('aria-pressed')==='true'", "Beginner mode")
-            await wheel.press(4); await wheel.axis(1, -1)
-            await ui.until("tele.gear===1 && tele.escOff===35", "speed limit reaches the car", 5)
-            await wheel.axis(1, 1); await wheel.press(5)
-            for t in ("car", "video", "display", "connection", "controls"):
-                await ui.js(f"openSettings('{t}')"); await asyncio.sleep(0.4); await shot("4-settings-" + t)
-            await ui.js("set('quality','480'); set('headlights',true)")
-            await ph.until("curQuality==='480' && desiredTorch===true", "camera settings reach the phone")
+            if PART == "settings":
+                print("settings")
+                await ui.js("openSettings('driving')")
+                await ui.until("document.querySelectorAll('.set').length>=14", "settings page built")
+                await asyncio.sleep(0.3); await shot("3-settings-driving")
+                await ui.js("[...document.querySelectorAll('.modes button')][0].click()")
+                await ui.until("S.top_speed===35 && document.querySelector('.modes button').getAttribute('aria-pressed')==='true'", "Beginner mode")
+                await wheel.press(4); await wheel.axis(1, -1)
+                await ui.until("tele.gear===1 && tele.escOff===35", "speed limit reaches the car", 5)
+                await wheel.axis(1, 1); await wheel.press(5)
+                for t in ("car", "video", "display", "connection", "controls"):
+                    await ui.js(f"openSettings('{t}')"); await asyncio.sleep(0.4); await shot("4-settings-" + t)
+                await ui.js("set('quality','480'); set('headlights',true)")
+                await ph.until("curQuality==='480' && desiredTorch===true", "camera settings reach the phone")
 
-            print("controls")
-            await wheel.axis(5, -0.6)
-            await ui.until("parseFloat([...document.querySelectorAll('#page .fill')][2].style.width)>90", "live brake bar")
-            await wheel.axis(5, 1)
-            await ui.js("setup('learn:headlights')")
-            await ui.until("!$('wizard').classList.contains('hidden')", "asks for a button")
-            await wheel.press(20)
-            await ui.until("status.car.wheelInfo.bindings.headlights==='Button 21'", "button learned")
-            await wheel.press(20); await ui.until("S.headlights===false", "and it works")
-            await ui.js("setup('start')")
-            script = [("up", wheel.press(4)), ("down", wheel.press(5)), ("left", wheel.axis(0, -0.3)), (None, wheel.press(4)),
-                      ("right", wheel.axis(0, 0.3)), (None, wheel.press(4)), ("center", wheel.axis(0, 0)), (None, wheel.press(4)),
-                      ("gas", wheel.axis(1, -1, 1)), ("brake", wheel.axis(5, -0.4, 1)), ("trim_left", wheel.press(4))]
-            for step, act in script:
-                if step:
-                    await ui.until(f"wz && wz.step==='{step}'", "setup: " + step)
-                    if step == "left": await shot("5-setup-left")
-                await act
-            await ui.until("wz && wz.step==='test'", "setup: test")
-            await wheel.axis(1, -1); await shot("6-setup-test"); await wheel.axis(1, 1); await wheel.axis(5, -0.4, 1)
-            await ui.until("!$('wz_save').disabled", "save unlocks after trying both pedals")
-            await ui.js("$('wz_save').click()")
-            await ui.until("!wz && status.car.wheel", "saved and driving again")
+                print("controls")
+                await wheel.axis(5, -0.6)
+                await ui.until("parseFloat([...document.querySelectorAll('#page .fill')][2].style.width)>90", "live brake bar")
+                await wheel.axis(5, 1)
+                await ui.js("setup('learn:headlights')")
+                await ui.until("!$('wizard').classList.contains('hidden')", "asks for a button")
+                await wheel.press(20)
+                await ui.until("status.car.wheelInfo.bindings.headlights==='Button 21'", "button learned")
+                await wheel.press(20); await ui.until("S.headlights===false", "and it works")
+                await ui.js("setup('start')")
+                script = [("up", wheel.press(4)), ("down", wheel.press(5)), ("left", wheel.axis(0, -0.3)), (None, wheel.press(4)),
+                          ("right", wheel.axis(0, 0.3)), (None, wheel.press(4)), ("center", wheel.axis(0, 0)), (None, wheel.press(4)),
+                          ("gas", wheel.axis(1, -1, 1)), ("brake", wheel.axis(5, -0.4, 1)), ("trim_left", wheel.press(4))]
+                for step, act in script:
+                    if step:
+                        await ui.until(f"wz && wz.step==='{step}'", "setup: " + step)
+                        if step == "left": await shot("5-setup-left")
+                    await act
+                await ui.until("wz && wz.step==='test'", "setup: test")
+                await wheel.axis(1, -1); await shot("6-setup-test"); await wheel.axis(1, 1); await wheel.axis(5, -0.4, 1)
+                await ui.until("!$('wz_save').disabled", "save unlocks after trying both pedals")
+                await ui.js("$('wz_save').click()")
+                await ui.until("!wz && status.car.wheel", "saved and driving again")
 
-            print("things going wrong")
-            await ui.js("closeSettings()")
-            await wheel.press(4); await ui.until("$('gear').textContent==='1'", "in gear")
-            wheel.on = False; wheel.write()
-            await ui.until("/Wheel is off/.test($('banner').textContent) && tele.gear===0", "wheel unplugged: warning, car in neutral")
-            wheel.on = True; wheel.write()
-            await ui.until("$('banner').classList.contains('hidden') && status.car.gear===0", "wheel back, stays in neutral")
-            car.kill()
-            await ui.until("/Lost the car/.test($('banner').textContent)", "car lost: warning"); await shot("7-car-lost")
-            await wheel.press(4); await wheel.axis(1, -1)
-            await asyncio.sleep(1.2)
-            car = run("tools/sim_car.py", "--dips", "2")
-            await ui.until("status.car.state==='live' && tele.gear===1", "car back by itself")
-            await ui.until("/limits the motor to 70%/.test(checks()[1][2])", "explains the power dips and the motor limit")
-            await asyncio.sleep(0.5)
-            assert await ui.js("tele.escOff") == 0, "car must not take off with the gas already down"
-            print("  ok    no take-off: gas has to be released first")
-            await ui.until("/Lift off/.test($('toast').textContent)", "and it says so")
-            await wheel.axis(1, 1, -1); await ui.until("tele.escOff>0", "then it drives")
+            if PART == "backup":
+                print("things going wrong")
+                await ui.js("closeSettings()")
+                await wheel.press(4); await ui.until("$('gear').textContent==='1'", "in gear")
+                wheel.on = False; wheel.write()
+                await ui.until("/Wheel is off/.test($('banner').textContent) && tele.gear===0", "wheel unplugged: warning, car in neutral")
+                await ui.cmd("Emulation.setFocusEmulationEnabled", enabled=True)
+                key = lambda t, k: ui.cmd("Input.dispatchKeyEvent", type=t, key=k, code=k)
+                await key("keyDown", "ArrowUp"); await key("keyDown", "ArrowLeft")
+                await ui.until("tele.gear===1 && tele.escOff===200 && tele.steer===-1000", "arrow keys drive when the wheel is off"); await shot("12-keys")
+                await key("keyUp", "ArrowUp"); await key("keyUp", "ArrowLeft"); await ui.until("tele.escOff===0 && tele.steer===0", "let go: stops")
+                await key("keyDown", "ArrowDown"); await ui.until("tele.gear===6 && tele.escOff===-175", "and backwards")
+                await ui.js("dispatchEvent(new Event('blur'))"); await ui.until("tele.escOff===0", "another window in front: stops"); await key("keyUp", "ArrowDown")
+                wheel.on = True; wheel.write()
+                await ui.until("$('banner').classList.contains('hidden') && status.car.gear===0", "wheel back, stays in neutral")
+                await wheel.press(4); await wheel.axis(1, -1); await ui.until("tele.escOff===100", "driving again"); await wheel.press(7); await wheel.axis(1, 1)
+                await ui.until("cruise && tele.escOff===100", "holding speed when the connection goes")
+                car.kill()
+                await ui.until("/Lost the car/.test($('banner').textContent)", "car lost: warning"); await shot("7-car-lost")
+                car = run("tools/sim_car.py")
+                await ui.until("status.car.state==='live' && tele.gear===1", "car back"); await asyncio.sleep(1)
+                assert await ui.js("tele.escOff===0 && !cruise"), "speed hold must not survive a lost car"
+                print("  ok    speed hold is off after that: it stays put")
+                car.kill(); await ui.until("/Lost the car/.test($('banner').textContent)", "lost once more")
+                await wheel.axis(1, -1)
+                await asyncio.sleep(1.2)
+                car = run("tools/sim_car.py", "--dips", "2")
+                await ui.until("status.car.state==='live' && tele.gear===1", "car back by itself")
+                await ui.until("/limits the motor to 70%/.test(checks()[1][2])", "explains the power dips and the motor limit")
+                await asyncio.sleep(0.5)
+                assert await ui.js("tele.escOff") == 0, "car must not take off with the gas already down"
+                print("  ok    no take-off: gas has to be released first")
+                await ui.until("/Lift off/.test($('toast').textContent)", "and it says so")
+                await wheel.axis(1, 1, -1); await ui.until("tele.escOff>0", "then it drives")
 
             print("phone app download")
             async with s.head(f"https://127.0.0.1:{8499 + SHIFT}/app.apk", ssl=False) as r:
@@ -324,9 +353,28 @@ async def main(shots):
                 subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
 
 
+def all_parts(out):
+    """Every part at the same time; prints what each did, one after the other."""
+    t, runs = time.time(), []
+    for part in PARTS:
+        f = tempfile.TemporaryFile("w+", encoding="utf-8")
+        runs.append((part, f, subprocess.Popen([sys.executable, __file__, *([out] if out else []), "--part", part], stdout=f, stderr=f)))
+    bad = []
+    for part, f, p in runs:
+        if p.wait():
+            bad.append(part)
+        f.seek(0)
+        print(f"===== {part}\n{f.read()}")
+    print(f"FAILED: {', '.join(bad)}" if bad else f"ALL PARTS GOOD ({time.time() - t:.0f} s)")
+    return len(bad)
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    out = sys.argv[1] if len(sys.argv) > 1 else None
+    out = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else None
     if out:
         os.makedirs(out, exist_ok=True)
-    asyncio.run(main(out))
+    if PART:
+        asyncio.run(main(out))
+    else:
+        sys.exit(all_parts(out))

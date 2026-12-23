@@ -33,7 +33,7 @@ to try the wheel and pedals.
 
 **RC Car Camera** (Android 10+) shows the laptop's camera page without certificate warnings,
 camera questions or codes. It finds the laptop on the WiFi, reconnects by itself (also when the
-address changes), and picks the widest lens. The laptop shows the phone's battery and warns when it's low or hot.
+address changes), and picks the widest lens. The laptop warns when it gets hot.
 
 **To save battery** it goes black after 30 s and draws nothing, runs the screen at 60 Hz, stops
 other apps' background work, and switches off background WiFi and Bluetooth searching and
@@ -66,6 +66,15 @@ Click **Settings** (or press Esc). Everything applies immediately and is remembe
 are. Anything else starts the guided setup by itself: "pull the right paddle", "press the gas".
 
 Keys: `Esc` settings, `Q` quick menu, `B` wheel buttons, `P` photo, `F` fullscreen, `H` dashboard, `R` rotate, `M` mirror.
+
+**Batteries.** Both are on the dashboard, with a spoken warning at 20% and 10%. The phone's is exact.
+The car can't measure its own, so the app counts what it uses: press **I charged the car** on the start
+screen after charging, and set the size printed on the battery in Settings > Display and sound. It
+gets better each time the battery runs down.
+
+**Hold this speed:** a wheel button (see *Wheel buttons*). The brake, a gear change or the same button ends it.
+
+**No wheel?** The arrow keys drive, at slow mode speed. Space brakes.
 
 ## When something doesn't work
 

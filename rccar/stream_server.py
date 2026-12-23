@@ -34,7 +34,7 @@ try:
 except ImportError as e:
     sys.exit(f"Missing dependency ({e.name}). Run:  pip install -r requirements.txt")
 
-from . import certs, config, hotspot, netinfo, protocol, settings
+from . import battery, certs, config, hotspot, netinfo, protocol, settings
 from .lifecycle import StopSignal
 
 EXIT_PORT_IN_USE = 3
@@ -69,6 +69,7 @@ class Hub:
         self.exit_code = None
         self.stop = asyncio.Event()
         self.camcaps = {}                  # the phone's lenses and which one is in use
+        self.battery = battery.CarBattery()
         self.gear = 0
         self.repeat = {}                   # wheel button held down -> its repeating task
 
@@ -138,6 +139,7 @@ class Hub:
 
     async def on_telemetry(self, t):
         """To the screens. The phone only needs to know the gear: every message costs battery."""
+        self.battery.update(t)
         phone = self.roles["phone"]
         for ws in [w for w in self.clients if w is not phone]:
             await self.send(ws, t)
@@ -189,6 +191,7 @@ class Hub:
             "phoneUrls": [{"url": u, "iface": lbl} for u, lbl in self.phone_urls],
             "readerRunning": car is not None,
             "hotspot": self.hotspot if self.values["hotspot"] else "",
+            "battery": self.battery.status(self.values["battery_mah"]),
         }
 
     async def push_status(self):
@@ -303,6 +306,9 @@ async def api_app(request):
     if what in ("quit", "restart"):
         await hub.broadcast_local({"type": "bye", "restart": what == "restart"})
         hub.finish(EXIT_QUIT if what == "quit" else EXIT_RESTART)
+    elif what == "charged":
+        hub.battery.charged(hub.values["battery_mah"])
+        await hub.push_status()
     elif what in ("logs", "media") and sys.platform == "win32":
         folder = config.LOG_DIR if what == "logs" else MEDIA_DIR
         os.makedirs(folder, exist_ok=True)
@@ -401,8 +407,9 @@ async def ws_handler(request):
                 await hub.send_to(target, data)
             elif t == "menu" and local:
                 hub.open_menu(bool(data.get("open")))
-            elif t in ("setup", "trim", "live") and local:
-                hub.to_reader(data)
+            elif t in ("setup", "trim", "live", "keys") and local:
+                if t != "keys" or hub.values["keys"]:
+                    hub.to_reader(data)
             elif t == "restart" and hub.roles.get("viewer") is ws:
                 # Only the current viewer: a cockpit that was replaced (e.g. by the
                 # headset) sees frozen video and would otherwise keep stealing it back.
@@ -446,7 +453,7 @@ class ReaderProtocol(asyncio.DatagramProtocol):
             if moved:
                 hub.refresh_phone_urls()
             asyncio.create_task(hub.push_status())
-        elif kind in ("setup", "live", "pressed", "look"):
+        elif kind in ("setup", "live", "pressed", "look", "cruise"):
             asyncio.create_task(hub.broadcast_local(msg))
         elif kind == "action":
             asyncio.create_task(hub.on_action(msg.get("action"), bool(msg.get("down"))))
@@ -595,6 +602,7 @@ async def main():
     tasks = [asyncio.create_task(t) for t in
              [_watch_network(ssl_ctx), _watch_launcher(), _keep_hotspot(), _better_wifi()] + ([_watch_window()] if APP_MODE else [])]
     await hub.stop.wait()
+    hub.battery.save()
     await asyncio.sleep(0.2)               # let the goodbye reach the page
     for t in tasks:
         t.cancel()

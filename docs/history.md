@@ -65,6 +65,10 @@
   while driving, restarts itself on a new WiFi.
   - 3.0.0 froze within 20 s: the core's I2C driver waits forever when a more urgent task interrupts it. Safe
     mode kept the car reachable, its crash record showed the line. Fixed in 3.0.3 (`oled.h`).
+  - "I drove it and it disconnected": only ever while the motor ran, at a strong signal. The network
+    dropped the car and the car didn't notice, so it waited until it was switched off and on. 3.0.5 joins
+    again after 5 s of silence and never uses the weakest radio power in gear.
+  - Battery gauges, spoken warnings, speed hold, arrow keys as a backup, headlights by themselves.
   - Centring the wheel from the laptop made it vibrate around the middle. Only the base's own spring is used.
 
 ## What the drive logs say

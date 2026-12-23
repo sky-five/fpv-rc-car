@@ -2,7 +2,7 @@
 // quick menu, look-around, guide lines, photos and recordings. Loaded after cockpit.js.
 const WHEEL_NAMES = {
   up:"Gear up", down:"Gear down", trim_left:"Trim left", trim_right:"Trim right", trim_reset:"Trim reset",
-  neutral:"Stop: neutral", look_back:"Look back (hold)", slow:"Slow mode", limit_down:"Speed limit −", limit_up:"Speed limit +",
+  neutral:"Stop: neutral", cruise:"Hold this speed", look_back:"Look back (hold)", slow:"Slow mode", limit_down:"Speed limit −", limit_up:"Speed limit +",
   zoom_in:"Zoom in", zoom_out:"Zoom out", recentre:"Reset the view", lens:"Next camera lens", headlights:"Headlights", horn:"Horn",
   menu:"Quick menu", legend:"This guide", guides:"Guide lines", hud:"Hide dashboard", photo:"Photo", record:"Record video",
 };
@@ -85,8 +85,8 @@ function said(text) { $("said").textContent = text; show("said", true); clearTim
 on("said", (d) => said(d.text));
 
 // ---------------------------------------------------------------- quick menu, driven by the wheel's D-pad
-const MENU = ["top_speed", "reverse_slow", "reverse_fast", "slow_mode", "TRIM", "steer_sens", "wheel_force", "zoom", "brightness", "headlights", "guides", "quality", "hud"];
-let menuAt = 0, menuOpen = false, menuTimer, menuHold;
+const MENU = ["CHARGED", "top_speed", "reverse_slow", "reverse_fast", "slow_mode", "TRIM", "steer_sens", "wheel_force", "zoom", "brightness", "headlights", "guides", "quality", "hud"];
+let menuAt = 1, sure = false, menuOpen = false, menuTimer, menuHold;
 function openMenu(open) {
   if (open && !META) return;
   menuOpen = open; show("menu", open); send({ type:"menu", open });
@@ -101,9 +101,10 @@ function menuValue(i) {
 }
 function drawMenu() {
   if (!menuOpen) return;
+  const b = status && status.battery;
   $("menu_list").replaceChildren(...MENU.map((key, n) => {
-    const i = key === "TRIM" ? { label:"Straight-line trim" } : menuItem(key), li = document.createElement("li"), v = document.createElement("b");
-    v.textContent = key === "TRIM" ? (tele ? (tele.trim > 0 ? "+" : "") + tele.trim : "no car") : menuValue(i);
+    const i = key === "TRIM" ? { label:"Straight-line trim" } : key === "CHARGED" ? { label:sure ? "Just charged? Once more" : "Car's battery" } : menuItem(key), li = document.createElement("li"), v = document.createElement("b");
+    v.textContent = key === "CHARGED" ? (!b ? "" : b.weak ? "charge it" : b.known ? `about ${b.percent}%` : "?") : key === "TRIM" ? (tele ? (tele.trim > 0 ? "+" : "") + tele.trim : "no car") : menuValue(i);
     li.className = n === menuAt ? "at" : ""; li.append(i.label, v);
     li.onclick = () => { menuAt = n; menuMove(1); }; return li;
   }));
@@ -111,6 +112,11 @@ function drawMenu() {
 function menuMove(dir) {
   menuStay();
   const key = MENU[menuAt];
+  if (key === "CHARGED") {                 // two presses, so a slip doesn't reset the count
+    if (sure) { sure = false; api("/api/app", { do:"charged" }).then(() => said("Car's battery: counting from full")).catch(() => {}); }
+    else { sure = true; setTimeout(() => { sure = false; drawMenu(); }, 4000); }
+    drawMenu(); return;
+  }
   if (key === "TRIM") { send({ type:"trim", dir:dir > 0 ? "right" : "left" }); setTimeout(drawMenu, 250); return; }
   const i = menuItem(key);
   if (i.type === "toggle") set(key, !S[key]);
@@ -179,3 +185,35 @@ function startRecording() {
 }
 function stopRecording() { if (recorder && recorder.state !== "inactive") recorder.stop(); }
 setInterval(() => { if (recorder) { const t = Math.floor((Date.now() - recSince) / 1000); $("rec_t").textContent = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; } }, 500);
+
+// ---------------------------------------------------------------- speed hold
+on("cruise", (d) => { cruise = d.on; if (d.on) said("Holding this speed. Brake to stop."); drawGear(status && status.car ? status.car.gear : 0); });
+
+// ---------------------------------------------------------------- arrow keys drive when there is no wheel
+const KEYS = { ArrowUp:0, ArrowDown:0, ArrowLeft:0, ArrowRight:0, " ":0 };
+let keySteer = 0;
+const wheelOff = () => S.keys && status && status.car && !status.car.wheel && $("settings").classList.contains("hidden") && $("wizard").classList.contains("hidden");
+addEventListener("keydown", (e) => { if (e.key in KEYS && wheelOff()) { KEYS[e.key] = 1; e.preventDefault(); if (document.activeElement) document.activeElement.blur(); } });
+addEventListener("keyup", (e) => { if (e.key in KEYS) KEYS[e.key] = 0; });
+const letGo = () => { for (const k in KEYS) KEYS[k] = 0; };
+addEventListener("blur", letGo); document.addEventListener("visibilitychange", letGo);
+setInterval(() => {
+  if (!wheelOff() || !document.hasFocus()) { keySteer = 0; return; }
+  const want = KEYS.ArrowRight - KEYS.ArrowLeft;                    // about a third of a second to full lock
+  keySteer += Math.max(-.16, Math.min(.16, want - keySteer));
+  send({ type:"keys", steer:Math.round(keySteer * 100) / 100, gas:KEYS.ArrowUp - KEYS.ArrowDown, brake:KEYS[" "] });
+}, 50);
+
+// ---------------------------------------------------------------- headlights by themselves
+const eye = document.createElement("canvas"); eye.width = 32; eye.height = 18;
+let darkFor = 0, brightFor = 0;
+const brightness = () => { const g = eye.getContext("2d", { willReadFrequently:true }); g.drawImage(v, 0, 0, 32, 18);
+  const p = g.getImageData(0, 0, 32, 18).data; let sum = 0; for (let i = 0; i < p.length; i += 4) sum += p[i] * .3 + p[i + 1] * .59 + p[i + 2] * .11; return sum / (p.length / 4); };
+setInterval(() => {
+  const g = status && status.car ? status.car.gear : 0;
+  if (!S.auto_lights || !videoPlaying || g >= 6 || !camcaps.torch) { darkFor = brightFor = 0; return; }
+  const b = brightness();
+  darkFor = b < 38 ? darkFor + 1 : 0; brightFor = b > 125 ? brightFor + 1 : 0;       // far apart: its own light must not switch it off
+  if (darkFor >= 3 && !S.headlights) { set("headlights", true); said("Headlights on"); darkFor = 0; }
+  if (brightFor >= 6 && S.headlights) { set("headlights", false); said("Headlights off"); brightFor = 0; }
+}, 1000);

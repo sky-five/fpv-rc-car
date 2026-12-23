@@ -100,7 +100,7 @@ def input_worker(shared, stamp, events, commands, feel=None):
     profiles = controls.load_profiles()
     values = settings.load()
     wizard = Wizard()
-    mapper, menu = None, False
+    mapper, menu, holding = None, False, False
     last_status = last_notice = last_look = last_pressed = None
     last_cmd_t = last_loop = time.monotonic()
     next_parent_check = next_setup_msg = next_look = 0.0
@@ -132,6 +132,10 @@ def input_worker(shared, stamp, events, commands, feel=None):
                 break
             if isinstance(cmd, bool):
                 menu = cmd
+                continue
+            if cmd is None:                          # the car went away: never drive on by itself after that
+                if mapper is not None:
+                    mapper.cruise = None
                 continue
             if isinstance(cmd, dict):
                 values = cmd
@@ -193,6 +197,9 @@ def input_worker(shared, stamp, events, commands, feel=None):
                 mapper.menu = menu
                 fields = mapper.read(source.devs)
                 notice, raw = mapper.current_notice(), mapper.raw
+                if bool(mapper.cruise) != holding:
+                    holding = bool(mapper.cruise)
+                    events.put(("cruise", holding))
                 for action in mapper.take_actions():
                     events.put(("action", action))
                 if mapper.look != last_look and now >= next_look:
@@ -437,6 +444,7 @@ def main():
         except OSError:
             pass
 
+    keys, keys_until, tune = {}, 0.0, settings.load()       # arrow keys on the cockpit page
     try:
         while not stop.is_set():
             # Messages from the wheel process.
@@ -465,6 +473,8 @@ def main():
                     forward(text)
                 elif kind == "action":
                     forward({"type": "action", "action": text[0], "down": text[1]})
+                elif kind == "cruise":
+                    forward({"type": "cruise", "on": text})
                 elif kind == "saved":
                     print(f"Controls saved for {text}.", flush=True)
                     log("controls_saved", note=text)
@@ -484,6 +494,9 @@ def main():
                     commands.put(cmd["values"])
                     finder.set_override(cmd["values"].get("car_ip"))
                     feel[wheel_feel.FORCE] = cmd["values"]["wheel_force"]
+                    tune = cmd["values"]
+                elif cmd.get("type") == "keys":
+                    keys, keys_until = cmd, time.perf_counter() + 0.25
                 elif cmd.get("type") == "menu":
                     commands.put(bool(cmd.get("open")))
                 elif cmd.get("type") == "show":
@@ -522,8 +535,12 @@ def main():
             else:
                 fields, raw = NEUTRAL_FIELDS, (0, 0)
             now = time.perf_counter()
+            by_keys = now < keys_until and not (input_fresh and wheel_ok)
+            if by_keys:                                   # no wheel: the arrow keys drive
+                fields = controls.keyboard_fields(keys, tune)
+                raw = (fields[0], 1000 if keys.get("gas") else 0)
             if gas_hold:
-                if input_fresh and wheel_ok and raw[1] < 80:
+                if (input_fresh and wheel_ok or by_keys) and raw[1] < 80:
                     gas_hold = False
                     next_status = 0.0
                 fields = (fields[0], 0) + tuple(fields[2:])
@@ -638,6 +655,7 @@ def main():
             live = bool(fresh and tele and tele["link"])
             if feel[wheel_feel.LIVE] and not live and last_tele_time:
                 feel_msgs.put(("buzz", 0.6))              # feel it, even while looking at the road
+                commands.put(None)
             feel[wheel_feel.LIVE], feel[wheel_feel.GEAR] = live, inp.gear
             feel[wheel_feel.POWER] = tele["escOff"] if live else 0
 

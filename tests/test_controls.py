@@ -346,6 +346,29 @@ class SettingsTests(unittest.TestCase):
         r.tick(1.0); self.assertEqual(r.out[1], 200)
         r.pedal(gas=0, seconds=0.3); self.assertEqual(r.out[1], 0)
 
+    def test_speed_hold(self):
+        r, HOLD = self.r, 7
+        r.mapper.p["buttons"] = {"cruise": {"dev": r.base.key, "btn": HOLD}, "neutral": {"dev": r.base.key, "btn": 11}}
+        r.press(HOLD); self.assertIsNone(r.mapper.cruise, "nothing to hold while parked")
+        r.press(UP); r.press(HOLD); self.assertIsNone(r.mapper.cruise)
+        def hold():
+            r.pedal(gas=1); r.press(HOLD); r.pedal(gas=0); self.assertEqual(r.out[1], 200, "holds")
+        hold(); r.press(HOLD); self.assertEqual(r.out[1], 0, "same button")
+        hold(); r.pedal(brake=0.3); r.pedal(brake=0); self.assertEqual(r.out[1], 0, "brake")
+        hold(); r.press(UP); self.assertEqual(r.out[1], 0, "gear change"); r.press(DOWN); self.assertEqual(r.out[1], 0)
+        hold(); r.press(11); self.assertEqual((r.out[4], r.out[1]), (0, 0), "stop button"); r.press(UP)
+        hold(); self.s.update(slow_mode=True, slow_speed=10); r.tick(); self.assertEqual(r.out[1], 20, "a lower limit still counts")
+        r.press(HOLD); r.press(DOWN); r.press(DOWN); r.pedal(gas=1); r.press(HOLD); r.pedal(gas=0)
+        self.assertEqual((r.out[4], r.out[1]), (6, 0), "never in reverse")
+
+    def test_arrow_keys(self):
+        k = lambda **d: controls.keyboard_fields(d, {**self.s, "slow_speed": 40, "reverse_slow": 35})
+        self.assertEqual(k(steer=0, gas=1)[1:], (400, 0, 0, 1, 0))
+        self.assertEqual(k(steer=1, gas=-1), (1000, -350, 0, 0, 6, 0))
+        self.assertEqual(k()[1:], (0, 0, 0, 0, 0))
+        self.assertEqual(k(gas=1, brake=1)[1:3], (0, 1000))
+        self.assertEqual(k(gas=99, steer="x")[1], 0)
+
     def test_steering_tuning(self):
         r = self.r
         self.s["steer_limit"] = 50; r.turn(0.22); self.assertEqual(r.out[0], 500)

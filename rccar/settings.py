@@ -64,9 +64,11 @@ SCHEMA = [
     {"tab": "driving", "title": "Gears", "items": [
         _choice("gearbox", "Gearbox", "manual",
                 [("manual", "5 gears"), ("auto", "Simple: R - N - D")],
-                "5 gears also has three slow reverse gears. Simple has one each way."),
+                "5 gears also has two reverse gears. Simple has one each way."),
         _toggle("lift_to_shift", "Must lift the gas to leave neutral", True,
                 "Safety: stops the car taking off when you select a gear."),
+        _toggle("keys", "Arrow keys drive when the wheel is off", True,
+                "Up, down, left, right, and space to brake. At slow mode speed."),
     ]},
     {"tab": "video", "title": "Camera on the car", "items": [
         _choice("quality", "Quality", "720",
@@ -77,6 +79,7 @@ SCHEMA = [
         _toggle("reverse_camera", "Rear view in reverse", True,
                 "Switches to the phone's selfie camera when you select reverse."),
         _toggle("headlights", "Headlights (phone flash)", False),
+        _toggle("auto_lights", "Headlights by themselves in the dark", False),
         _slider("zoom", "Zoom", 1, 0.5, 5, 0.1, "x"),
     ]},
     {"tab": "video", "title": "Picture on this screen", "items": [
@@ -94,12 +97,19 @@ SCHEMA = [
         _toggle("hud_gear", "Gear", True),
         _toggle("hud_bars", "Steering and pedal bars", True),
         _toggle("hud_signal", "Signal and video info", True),
+        _toggle("hud_battery", "Batteries", True),
         _choice("accent", "Colour", "blue",
                 [("blue", "Blue"), ("amber", "Amber"), ("green", "Green"), ("red", "Red"), ("white", "White")]),
     ]},
     {"tab": "display", "title": "Sound", "items": [
         _slider("engine_volume", "Engine sound", 0, 0, 100, 5, "%"),
         _toggle("alarm", "Beep when the car connection drops", True),
+        _toggle("voice", "Say warnings out loud", True, "Low battery, weak signal, lost connection."),
+    ]},
+    {"tab": "display", "title": "The car's battery", "items": [
+        _slider("battery_mah", "Battery size", 1500, 300, 8000, 100, "mAh",
+                "Printed on the battery. The car can't measure its battery, so this app counts what it uses. "
+                "Press \"I charged the car\" on the start screen after charging."),
     ]},
     {"tab": "display", "title": "Window", "items": [
         _toggle("fullscreen", "Start in fullscreen", False, "Takes effect next time. F11 switches any time."),

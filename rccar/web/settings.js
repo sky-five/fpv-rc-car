@@ -4,7 +4,7 @@ const btn = (text, fn, cls) => { const b = el("button", cls, text); b.onclick = 
 
 const TABS = [["driving", "Driving"], ["controls", "Controls"], ["car", "Car"], ["video", "Video"], ["display", "Display and sound"], ["connection", "Connection"]];
 const CONTROLS = [
-  ["Driving", [["steer", "Steering"], ["gas", "Gas"], ["brake", "Brake"], ["up", "Gear up"], ["down", "Gear down"], ["neutral", "Stop: neutral"], ["slow", "Slow mode"], ["limit_down", "Speed limit down"], ["limit_up", "Speed limit up"], ["trim_left", "Trim left"], ["trim_right", "Trim right"], ["trim_reset", "Trim reset"]]],
+  ["Driving", [["steer", "Steering"], ["gas", "Gas"], ["brake", "Brake"], ["up", "Gear up"], ["down", "Gear down"], ["neutral", "Stop: neutral"], ["cruise", "Hold this speed"], ["slow", "Slow mode"], ["limit_down", "Speed limit down"], ["limit_up", "Speed limit up"], ["trim_left", "Trim left"], ["trim_right", "Trim right"], ["trim_reset", "Trim reset"]]],
   ["Camera", [["look_back", "Look back (hold)"], ["zoom_in", "Zoom in"], ["zoom_out", "Zoom out"], ["recentre", "Reset the view"], ["lens", "Next camera lens"], ["headlights", "Headlights"], ["horn", "Horn (from the phone)"], ["photo", "Take a photo"], ["record", "Record video"]]],
   ["Screen", [["menu", "Quick menu"], ["legend", "Show the button guide"], ["guides", "Guide lines"], ["hud", "Hide dashboard"]]],
 ];
