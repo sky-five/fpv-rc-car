@@ -16,7 +16,7 @@
 #define FW_VERSION "3.0.7"
 #define FW_MAJOR 3
 #define FW_MINOR 0
-#define FW_PATCH 5
+#define FW_PATCH 7
 
 #include <WiFi.h>
 #include <ArduinoOTA.h>

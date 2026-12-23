@@ -1,6 +1,7 @@
 """Compiles and runs the car's driving code on this PC (skipped if there is no C++ compiler)."""
 import glob
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -26,6 +27,12 @@ def compile_to(exe):
 
 
 class DrivingCode(unittest.TestCase):
+    def test_version_is_the_same_in_both_places(self):
+        with open(os.path.join(os.path.dirname(HERE), "firmware", "car_link_rx", "car_link_rx.ino"), encoding="utf-8") as f:
+            text = f.read()
+        numbers = [re.search(rf"#define FW_{n} (\d+)", text)[1] for n in ("MAJOR", "MINOR", "PATCH")]
+        self.assertEqual(re.search(r'#define FW_VERSION "([\d.]+)"', text)[1], ".".join(numbers))
+
     def test_on_this_pc(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             exe = os.path.join(tmp, "drive_test.exe")
